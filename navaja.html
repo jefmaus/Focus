@@ -350,6 +350,18 @@ button.chip:hover { background: var(--line); }
 .yt-off { opacity: .55; }
 .yt-title { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .yt-phase { font-size: .9375rem; }
+.yt-card { display: flex; gap: 14px; align-items: center; }
+.yt-thumb { flex: none; width: 168px; aspect-ratio: 16 / 9; object-fit: cover; background: var(--hover); border-radius: 10px; }
+.yt-card-text { display: grid; gap: 4px; min-width: 0; }
+.yt-choose { display: grid; gap: 12px; justify-items: start; }
+.yt-opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; width: 100%; }
+.yt-opt { display: grid; gap: 2px; padding: 9px 12px; background: var(--field); border: 1px solid var(--line); border-radius: 12px; color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.yt-opt:hover { border-color: color-mix(in srgb, var(--c) 50%, var(--line)); }
+.yt-opt[aria-checked="true"] { background: color-mix(in srgb, var(--c) 9%, var(--field)); border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); }
+.yt-opt b { font-size: .9375rem; }
+.yt-opt small { color: var(--muted); font-size: .75rem; }
+.yt-tag { color: var(--c); font-size: .6875rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+@media (max-width: 520px) { .yt-card { flex-direction: column; align-items: stretch; } .yt-thumb { width: 100%; } }
 .yt-meter.busy i { width: 35% !important; animation: yt-slide 1.2s ease-in-out infinite; }
 @keyframes yt-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 @media (prefers-reduced-motion: reduce) { .yt-meter.busy i { animation: none; width: 100% !important; opacity: .5; } }
@@ -7257,7 +7269,7 @@ const AYUDANTE = 'http://127.0.0.1:47823';
 // Misma regla que el ayudante: un video de youtube.com o youtu.be, sin espacios ni comillas.
 const YT_RE = /^https?:\/\/((www|m|music)\.)?youtube\.com\/(watch\?[^\s"'<>`]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})[^\s"'<>`]*$|^https?:\/\/youtu\.be\/[\w-]{6,}[^\s"'<>`]*$/;
 const normYt = s => { s = s.trim(); return s && !/^https?:\/\//i.test(s) ? `https://${s}` : s; };
-const YT_BUSY = ['instalando', 'video', 'audio', 'uniendo'];
+const YT_BUSY = ['instalando', 'video', 'audio', 'uniendo', 'convirtiendo'];
 
 async function ayudante(path, body) {
   const ctl = new AbortController();
@@ -7284,34 +7296,71 @@ async function ayudante(path, body) {
   return data;
 }
 
+const YT_KBPS = [128, 192, 320];
+const ytHeightName = (alt, fps) => `${alt}p${fps >= 50 ? fps : ''}`;
+const ytHeightTag = alt => alt >= 2160 ? '4K' : alt >= 1440 ? '2K' : alt >= 1080 ? 'Full HD' : alt >= 720 ? 'HD' : '';
+function ytSize(bytes) {
+  if (!bytes) return '';
+  if (bytes >= 1024 ** 3) return `≈ ${(bytes / 1024 ** 3).toFixed(1).replace('.', ',')} GB`;
+  return `≈ ${fmtNum(Math.max(1, Math.round(bytes / 1024 ** 2)))} MB`;
+}
+function ytDuration(s) {
+  s = Math.round(s || 0);
+  const hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, '0');
+  return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
+}
+
 tool({
   id: 'youtube', cat: 'descargas', name: 'Descargar de YouTube', color: '#e62117',
-  desc: 'Pega la dirección de un video y bájalo con la mejor imagen y sonido, en .mkv.',
-  keywords: 'youtube video descargar bajar guardar yt-dlp ffmpeg mkv shorts',
+  desc: 'Pega la dirección de un video, elige la calidad o solo el audio en MP3, y bájalo.',
+  keywords: 'youtube video descargar bajar guardar yt-dlp ffmpeg mkv mp3 audio musica calidad 1080 4k shorts',
   icon: '<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/>',
   render(body, ctx) {
     let alive = true;
     let timer = 0;
     let online = null;
+    let outdated = false;
     let job = null;
+    let info = null;       // la consulta que se muestra (la última pedida)
+    let infoId = '';       // id de la consulta en curso en el ayudante
+    let searched = '';     // dirección de esa consulta
+    let altura = 0;        // calidad de video elegida para el video actual
     const busy = () => !!job && YT_BUSY.includes(job.fase);
+    const searching = () => !!info && (info.fase === 'buscando' || info.fase === 'instalando');
     const code = t => h('code', { class: 'mono', text: t });
 
+    /* --- Sin ayudante --- */
     const setup = panel('Abre el ayudante',
       h('p', { class: 'note', text: 'El navegador no deja que una página ejecute programas. Un pequeño ayudante, en tu equipo, hace la descarga por la Navaja.' }),
       h('ol', { class: 'steps' },
         h('li', {}, 'En la carpeta de la Navaja, haz doble clic en ', code('navaja-ayudante.cmd'), '. Se abre una ventana minimizada: déjala abierta.'),
         h('li', {}, 'Vuelve aquí: la Navaja lo detecta sola en unos segundos.'),
         h('li', {}, '¿Lo quieres siempre listo? Ejecuta una vez ', code('navaja-ayudante.cmd -Instalar'), ' y se abrirá solo, oculto, al iniciar Windows.')),
-      h('p', { class: 'note', text: 'La primera descarga instala yt-dlp y FFmpeg con winget. Eso solo pasa una vez.' }));
+      h('p', { class: 'note', text: 'La primera vez se instalan yt-dlp y FFmpeg con winget. Eso solo pasa una vez.' }));
 
+    /* --- Dirección --- */
     const url = input(ctx, 'url', { placeholder: 'https://www.youtube.com/watch?v=…', label: 'Dirección del video' });
     url.style.fontSize = '1.0625rem';
     const urlStatus = statusLine();
-    const go = btn('Descargar', () => start(), { icon: 'down', primary: true });
+    const searchBtn = btn('Buscar', () => search(true), { icon: 'refresh' });
     const where = h('p', { class: 'note' });
-    const form = panel('Video', field('Dirección del video', url), urlStatus, row(go), where);
+    const form = panel('Video', field('Dirección del video', url), urlStatus, row(searchBtn), where);
 
+    /* --- Calidades --- */
+    const thumb = h('img', { class: 'yt-thumb', alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    const vTitle = h('b', { class: 'yt-title' });
+    const vMeta = h('p', { class: 'note' });
+    const card = h('div', { class: 'yt-card' }, thumb, h('div', { class: 'yt-card-text' }, vTitle, vMeta));
+    const infoStatus = statusLine();
+    const infoMeter = h('div', { class: 'meter yt-meter busy' }, h('i', { style: 'width:100%;background:var(--c)' }));
+    const tipo = seg(ctx, 'tipo', [['video', 'Video'], ['audio', 'Solo audio (MP3)']], 'video', () => { paintOptions(); paintGo(); });
+    const opts = h('div', { class: 'yt-opts', role: 'radiogroup', 'aria-label': 'Calidad' });
+    const go = btn('Descargar', () => start(), { icon: 'down', primary: true });
+    const goText = go.querySelector('.face > span:last-child');
+    const choose = h('div', { class: 'yt-choose' }, tipo, opts, row(go));
+    const quality = panel('Calidad', card, infoMeter, infoStatus, choose);
+
+    /* --- Descarga --- */
     const phase = h('b', { class: 'yt-phase' });
     const title = h('p', { class: 'yt-title' });
     const bar = h('i', { style: 'width:0' });
@@ -7337,22 +7386,111 @@ tool({
       history.hidden = !list.length;
       const fmt = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
       histList.replaceChildren(...list.map(it => h('li', {},
-        h('span', {}, h('span', { text: it.titulo || it.archivo.split('\\').pop() }), ' ', h('small', { class: 'note', text: fmt.format(new Date(it.fecha)) })),
+        h('span', {}, h('span', { text: it.titulo || it.archivo.split('\\').pop() }), ' ',
+          h('small', { class: 'note', text: [it.calidad, fmt.format(new Date(it.fecha))].filter(Boolean).join(' · ') })),
         btn('', () => abrir(it.archivo), { icon: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', small: true, title: 'Mostrar en la carpeta' }))));
     }
 
-    function setOnline(v, info) {
+    function setOnline(v, estado) {
       online = v;
       setup.hidden = v;
       form.classList.toggle('yt-off', !v);
-      if (info && info.carpeta) where.textContent = `Se guarda en ${info.carpeta}, con la mejor calidad de imagen y sonido, en un archivo .mkv.`;
+      if (estado) {
+        outdated = !(parseFloat(estado.version) >= 1.1);
+        if (estado.carpeta) where.textContent = `Se guarda en ${estado.carpeta}.`;
+      }
+      if (v && outdated) urlStatus.show('Tu ayudante es de una versión anterior: ciérralo y vuelve a abrir navaja-ayudante.cmd para poder elegir la calidad.', 'bad');
       paintForm();
     }
 
+    const validUrl = () => YT_RE.test(normYt(url.value));
     function paintForm() {
-      go.disabled = !online || busy() || !YT_RE.test(normYt(url.value));
       url.disabled = !online;
+      searchBtn.disabled = !online || outdated || !validUrl() || searching();
+      paintGo();
     }
+
+    // Elige la altura recordada, o la más cercana por debajo; si no hay ninguna por debajo, la menor.
+    function pickHeight(list) {
+      if (!list.length) return 0;
+      const pref = ctx.get('altura', 0);
+      if (!pref) return list[0].altura;
+      return (list.find(q => q.altura <= pref) || list[list.length - 1]).altura;
+    }
+
+    function option(selected, onclick, label, tag, size) {
+      return h('button', { type: 'button', class: 'yt-opt', role: 'radio', 'aria-checked': String(selected), onclick },
+        h('b', { text: label }), tag ? h('span', { class: 'yt-tag', text: tag }) : null, h('small', { text: size || ' ' }));
+    }
+
+    function paintOptions() {
+      const ready = info && info.fase === 'listo';
+      choose.hidden = !ready;
+      if (!ready) return;
+      const list = info.calidades || [];
+      if (tipo.value === 'audio') {
+        const kbps = ctx.get('kbps', 192);
+        opts.replaceChildren(...YT_KBPS.map(k => option(k === kbps, () => { ctx.set('kbps', k); paintOptions(); paintGo(); },
+          `${k} kbps`, k === 128 ? 'Básica' : k === 192 ? 'Buena' : 'Máxima', ytSize(info.duracion * k * 1000 / 8))));
+      } else if (!list.length) {
+        opts.replaceChildren(h('p', { class: 'note', text: 'YouTube no informó calidades para este video: se bajará la mejor disponible.' }));
+      } else {
+        opts.replaceChildren(...list.map(q => option(q.altura === altura, () => { altura = q.altura; ctx.set('altura', q.altura); paintOptions(); paintGo(); },
+          ytHeightName(q.altura, q.fps), ytHeightTag(q.altura), ytSize(q.bytes))));
+      }
+    }
+
+    function choice() {
+      if (tipo.value === 'audio') { const k = ctx.get('kbps', 192); return { tipo: 'audio', kbps: k, label: `MP3 ${k} kbps` }; }
+      const q = (info && info.calidades || []).find(x => x.altura === altura);
+      return q ? { tipo: 'video', altura: q.altura, label: ytHeightName(q.altura, q.fps) } : { tipo: 'video', label: 'mejor calidad' };
+    }
+
+    function paintGo() {
+      const ready = info && info.fase === 'listo';
+      go.disabled = !online || outdated || busy() || !ready;
+      goText.textContent = ready ? `Descargar ${choice().label}` : 'Descargar';
+    }
+
+    function showInfo(i) {
+      if (!i || i.fase === 'ninguno') return;
+      const fresh = !info || info.id !== i.id || info.fase !== i.fase;
+      info = i;
+      quality.hidden = false;
+      if (fresh && i.fase === 'listo') altura = pickHeight(i.calidades || []);
+      const ready = i.fase === 'listo';
+      card.hidden = !ready;
+      infoMeter.hidden = !searching();
+      if (ready) {
+        if (thumb.getAttribute('src') !== (i.miniatura || '')) { thumb.hidden = !i.miniatura; if (i.miniatura) thumb.src = i.miniatura; }
+        vTitle.textContent = i.titulo || '';
+        vMeta.textContent = [i.canal, i.duracion ? ytDuration(i.duracion) : ''].filter(Boolean).join(' · ');
+      }
+      if (i.fase === 'instalando') infoStatus.show(`Preparando: instalando ${i.paquete || 'las herramientas'} (solo la primera vez)…`);
+      else if (i.fase === 'buscando') infoStatus.show('Buscando las calidades del video…');
+      else if (i.fase === 'error') infoStatus.show(i.error || 'No se pudo leer el video.', 'bad');
+      else infoStatus.show('');
+      paintOptions();
+      paintForm();
+    }
+
+    async function search(force) {
+      const u = normYt(url.value);
+      if (!online || outdated || !YT_RE.test(u)) return;
+      if (!force && u === searched) return;
+      searched = u;
+      try {
+        const i = await ayudante('/info', { url: u });
+        infoId = i.id;
+        info = null;
+        showInfo(i);
+      } catch (e) {
+        if (e.offline) setOnline(false); else infoStatus.show(e.message, 'bad');
+      }
+      clearTimeout(timer);
+      timer = setTimeout(tick, 500);
+    }
+    const searchSoon = debounce(() => search(false), 600);
 
     function showJob(j) {
       job = j && j.fase !== 'ninguno' ? j : null;
@@ -7362,12 +7500,12 @@ tool({
       const pct = Math.max(0, Math.min(100, Number(job.porcentaje) || 0));
       const labels = {
         instalando: `Preparando: instalando ${job.paquete || 'las herramientas'} (solo la primera vez)…`,
-        video: 'Bajando la imagen…', audio: 'Bajando el sonido…', uniendo: 'Uniendo imagen y sonido…',
+        video: 'Bajando la imagen…', audio: 'Bajando el sonido…', uniendo: 'Uniendo imagen y sonido…', convirtiendo: 'Convirtiendo a MP3…',
         listo: 'Listo', error: 'No se pudo descargar', cancelado: 'Cancelado',
       };
       phase.textContent = labels[job.fase] || job.fase;
-      title.textContent = job.titulo || job.url || '';
-      const indeterminate = job.fase === 'instalando' || job.fase === 'uniendo' || (job.fase === 'video' && !pct);
+      title.textContent = [job.titulo || job.url || '', job.calidad].filter(Boolean).join(' · ');
+      const indeterminate = ['instalando', 'uniendo', 'convirtiendo'].includes(job.fase) || (!pct && busy());
       meter.classList.toggle('busy', indeterminate);
       meter.hidden = !busy() && job.fase !== 'listo';
       bar.style.width = `${job.fase === 'listo' || indeterminate ? 100 : pct}%`;
@@ -7389,7 +7527,7 @@ tool({
       if (job.fase === 'listo' && job.archivo) {
         const list = ctx.get('hist', []);
         if (!list.some(it => it.id === job.id)) {
-          ctx.set('hist', [{ id: job.id, titulo: job.titulo, archivo: job.archivo, fecha: Date.now() }, ...list].slice(0, 10));
+          ctx.set('hist', [{ id: job.id, titulo: job.titulo, calidad: job.calidad, archivo: job.archivo, fecha: Date.now() }, ...list].slice(0, 10));
           paintHistory();
         }
       }
@@ -7399,21 +7537,35 @@ tool({
       clearTimeout(timer);
       if (!alive) return;
       try {
-        if (!online) setOnline(true, await ayudante('/estado'));
+        if (!online) {
+          setOnline(true, await ayudante('/estado'));
+          // Al volver a la herramienta, reaprovecha la consulta que el ayudante ya tiene para esta dirección.
+          if (!outdated) {
+            const i = await ayudante('/info');
+            if (i.fase !== 'ninguno' && i.url === normYt(url.value)) { infoId = i.id; searched = i.url; showInfo(i); }
+            else if (validUrl()) search(false);
+          }
+        }
+        if (infoId && searching()) {
+          const i = await ayudante('/info');
+          if (i.id === infoId) showInfo(i);
+        }
         showJob(await ayudante('/trabajo'));
       } catch (e) {
-        if (online !== false) setOnline(false);
+        if (e.offline) { if (online !== false) setOnline(false); }
       }
-      if (alive) timer = setTimeout(tick, busy() ? 700 : 3000);
+      if (alive) timer = setTimeout(tick, busy() || searching() ? 600 : 3000);
     }
 
     async function start() {
-      const u = normYt(url.value);
-      if (!YT_RE.test(u)) { urlStatus.show('Esa dirección no parece de un video de YouTube.', 'bad'); return; }
-      if (busy()) return;
+      if (busy() || !info || info.fase !== 'listo') return;
+      const c = choice();
+      const req = { url: info.url, tipo: c.tipo };
+      if (c.altura) req.altura = c.altura;
+      if (c.kbps) req.kbps = c.kbps;
       go.disabled = true;
       try {
-        showJob(await ayudante('/descargar', { url: u }));
+        showJob(await ayudante('/descargar', req));
       } catch (e) {
         if (e.status === 409 && e.data && e.data.trabajo) { showJob(e.data.trabajo); toast('Ya hay una descarga en curso'); }
         else if (e.offline) setOnline(false);
@@ -7426,14 +7578,17 @@ tool({
 
     url.addEventListener('input', () => {
       const v = url.value.trim();
-      urlStatus.show(v && !YT_RE.test(normYt(v)) ? 'Esa dirección no parece de un video de YouTube.' : '', 'bad');
+      const ok = !v || validUrl();
+      if (!outdated) urlStatus.show(ok ? '' : 'Esa dirección no parece de un video de YouTube.', 'bad');
       paintForm();
+      if (ok && v) searchSoon();
     });
-    url.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); start(); } });
+    url.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(true); } });
 
     setup.hidden = true;
+    quality.hidden = true;
     progress.hidden = true;
-    body.append(setup, form, progress, history);
+    body.append(setup, form, quality, progress, history);
     paintHistory();
     paintForm();
     tick();

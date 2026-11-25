@@ -243,7 +243,7 @@ El enlace guarda el identificador de la página, no su posición, así que sigue
 | Datos y código | JSON (formatear, minificar, validar, a YAML, JSON ↔ CSV) · Formatear SQL · Visor HTML (pega o abre una página y mírala funcionando, con consola y tamaños de móvil, tablet y escritorio) · Probador de regex · Bases numéricas · Expresiones cron |
 | Generadores | UUID v4/v7 y contraseñas · Código QR (PNG y SVG) · Sorteo y equipos (elegir al azar, grupos y turnos) |
 | Tiempo y color | Timestamp y fechas · Colores (HEX/RGB/HSL y contraste WCAG) |
-| Descargas | Descargar de YouTube (con el ayudante local) |
+| Descargas | Descargar de YouTube (calidad a elegir o solo audio MP3, con el ayudante local) |
 
 Ten en cuenta:
 
@@ -259,9 +259,14 @@ Ten en cuenta:
   - **Hacer grupos:** reparte por número de grupos o por personas por grupo. Si no da exacto, los grupos se diferencian como mucho en una persona. **Copiar para Excel** pone un grupo por columna.
   - **Turnos:** el orden se sortea una vez y se repite en ciclo. Si añades a alguien, entra al final sin cambiar el resto; **Nuevo orden** lo vuelve a sortear. «Cada día hábil» salta sábados y domingos, pero no los festivos. «Cada mes» usa el mismo día del mes, o el último en los meses más cortos.
   - La lista, el historial, los grupos y el orden de turnos se recuerdan al volver.
-- **Descargar de YouTube:** pega la dirección de un video (`youtube.com/watch`, `shorts`, `live` o `youtu.be`) y pulsa **Descargar** o `Enter`. Se baja la mejor imagen y el mejor sonido y se unen en un `.mkv`, que queda en `Descargas\YouTube`. Si la dirección es de una lista, solo se baja ese video. Mientras tanto ves la fase (imagen, sonido, unión), el porcentaje, la velocidad y el tiempo restante. **Cancelar** detiene la descarga y borra lo que quedó a medias. Al terminar, **Mostrar archivo** lo señala en el Explorador. La herramienta recuerda las últimas 10 descargas.
+- **Descargar de YouTube:** pega la dirección de un video (`youtube.com/watch`, `shorts`, `live` o `youtu.be`). En un momento aparecen su miniatura, título, canal y duración, y las calidades disponibles. Si la dirección es de una lista, solo se toma ese video. Elige entre **Video** y **Solo audio (MP3)**:
+  - **Video:** cada calidad disponible (de 144p a 4K, con «60» si va a 60 fps) muestra su tamaño aproximado. Se baja la mejor imagen de esa altura con el mejor sonido y se unen en un `.mkv`.
+  - **Solo audio:** MP3 de **128**, **192** (por defecto) o **320 kbps**, con el título y la miniatura como carátula.
+  - Todo queda en `Descargas\YouTube`, con la calidad en el nombre (`… [id] 1080p.mkv`, `… [id] 320kbps.mp3`), así puedes tener el mismo video en varias calidades.
+  - Mientras descarga ves la fase (imagen, sonido, unión o conversión a MP3), el porcentaje, la velocidad y el tiempo restante. **Cancelar** detiene la descarga y borra lo que quedó a medias. Al terminar, **Mostrar archivo** lo señala en el Explorador.
+  - La herramienta recuerda el tipo y la calidad que elegiste (si un video no tiene esa calidad, toma la más cercana por debajo) y las últimas 10 descargas.
   - **El ayudante:** el navegador no deja que una página ejecute programas, así que la descarga la hace `navaja-ayudante.cmd`. Ábrelo con doble clic y déjalo minimizado: la Navaja lo detecta sola. Si ejecutas `navaja-ayudante.cmd -Instalar` una vez, se abre solo y oculto al iniciar Windows. `-Desinstalar` quita ese inicio automático.
-  - **Por debajo:** el ayudante usa `yt-dlp --ffmpeg-location <bin de FFmpeg> -f "bestvideo+bestaudio/best" --merge-output-format mkv`. Si falta yt-dlp o FFmpeg, la primera descarga lo instala con `winget install yt-dlp.yt-dlp Gyan.FFmpeg`. FFmpeg se busca donde lo deja winget, luego en `C:\Program Files\ffmpeg\bin` y luego en el `PATH`.
+  - **Por debajo:** el ayudante consulta las calidades con `yt-dlp --print` y descarga con `yt-dlp --ffmpeg-location <bin de FFmpeg>`: para video, `-f "bv*[height<=ALTURA]+ba" --merge-output-format mkv`; para audio, `-x --audio-format mp3 --audio-quality 192K --embed-thumbnail`. Si falta yt-dlp o FFmpeg, la primera consulta lo instala con `winget install yt-dlp.yt-dlp Gyan.FFmpeg`. FFmpeg se busca donde lo deja winget, luego en `C:\Program Files\ffmpeg\bin` y luego en el `PATH`. Si actualizas la Navaja, cierra y vuelve a abrir el ayudante: la página avisa si el que está abierto es de una versión anterior.
   - **Seguridad:** el ayudante escucha solo en `127.0.0.1:47823`. Atiende solo a la Navaja, ya sea abierta como archivo o servida en `localhost` o `127.0.0.1`, y solo acepta direcciones de videos de YouTube.
   - **Si YouTube bloquea la descarga:** a veces YouTube pide confirmar que no eres un robot y rechaza las descargas desde una conexión, sobre todo con VPN, en redes de empresa o tras muchas descargas seguidas. La herramienta lo avisa. Suele bastar con esperar o probar desde otra red.
 - **Quitar metadatos no recomprime:** en JPEG, PNG y WebP se eliminan los bloques EXIF, XMP, IPTC, comentarios y textos tal cual, sin tocar los píxeles. El perfil de color se conserva.

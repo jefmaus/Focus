@@ -13,7 +13,7 @@
 param([switch]$Instalar, [switch]$Desinstalar)
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.0'
+$Version = '1.1'
 $Puerto = 47823
 $Datos = Join-Path $env:LOCALAPPDATA 'NavajaAyudante'
 $Atajo = Join-Path ([Environment]::GetFolderPath('Startup')) 'Ayudante de la Navaja.lnk'
@@ -62,9 +62,11 @@ public class NavajaProceso {
   private readonly object cerrojo = new object();
   private readonly List<string> ultimas = new List<string>();
   private readonly List<string> destinos = new List<string>();
+  private readonly List<string> salida = new List<string>();
   private string progreso = "";
   private string error = "";
   private bool uniendo = false;
+  private bool convirtiendo = false;
   public Process Proceso;
 
   public NavajaProceso(string exe, string args) {
@@ -80,12 +82,20 @@ public class NavajaProceso {
     psi.EnvironmentVariables["PYTHONUTF8"] = "1";
     Proceso = new Process();
     Proceso.StartInfo = psi;
-    Proceso.OutputDataReceived += Recibir;
+    Proceso.OutputDataReceived += RecibirSalida;
     Proceso.ErrorDataReceived += Recibir;
     Proceso.Start();
     Proceso.StandardInput.Close();
     Proceso.BeginOutputReadLine();
     Proceso.BeginErrorReadLine();
+  }
+
+  // La salida estándar se guarda entera (para leer lo que imprime --print) y además se analiza.
+  private void RecibirSalida(object sender, DataReceivedEventArgs e) {
+    if (e.Data != null && e.Data.Trim().Length > 0 && !e.Data.StartsWith("NAVAJA|")) {
+      lock (cerrojo) { if (salida.Count < 200) salida.Add(e.Data.Trim()); }
+    }
+    Recibir(sender, e);
   }
 
   private void Recibir(object sender, DataReceivedEventArgs e) {
@@ -95,7 +105,12 @@ public class NavajaProceso {
     lock (cerrojo) {
       if (l.StartsWith("NAVAJA|")) { progreso = l; return; }
       if (l.StartsWith("[download] Destination: ")) destinos.Add(l.Substring(24));
-      else if (l.StartsWith("[Merger]")) uniendo = true;
+      else if (l.StartsWith("[ExtractAudio] Destination: ")) { convirtiendo = true; destinos.Add(l.Substring(28)); }
+      else if (l.StartsWith("[Merger]")) {
+        uniendo = true;
+        int a = l.IndexOf('"'), b = l.LastIndexOf('"');
+        if (a >= 0 && b > a) destinos.Add(l.Substring(a + 1, b - a - 1));
+      }
       else if (l.StartsWith("ERROR:")) error = l;
       ultimas.Add(l);
       if (ultimas.Count > 40) ultimas.RemoveAt(0);
@@ -107,6 +122,8 @@ public class NavajaProceso {
   public string Progreso { get { lock (cerrojo) return progreso; } }
   public string Error { get { lock (cerrojo) return error; } }
   public bool Uniendo { get { lock (cerrojo) return uniendo; } }
+  public bool Convirtiendo { get { lock (cerrojo) return convirtiendo; } }
+  public string[] Salida() { lock (cerrojo) return salida.ToArray(); }
   public string[] Destinos() { lock (cerrojo) return destinos.ToArray(); }
   public string[] Ultimas() { lock (cerrojo) return ultimas.ToArray(); }
 }
@@ -166,54 +183,214 @@ function Find-WinGet {
 
 $Paquetes = @{ 'yt-dlp.yt-dlp' = 'yt-dlp'; 'Gyan.FFmpeg' = 'FFmpeg' }
 
-# ---------- El trabajo en curso (uno a la vez) ----------
+# ---------- Piezas comunes de la consulta y la descarga ----------
 
-$script:Job = $null
+# Misma regla que la Navaja: un video de youtube.com o youtu.be, sin espacios ni comillas.
+$UrlYouTube = '^https?://((www|m|music)\.)?youtube\.com/(watch\?[^\s"''<>`]*v=[\w-]{6,}|shorts/[\w-]{6,}|live/[\w-]{6,}|embed/[\w-]{6,})[^\s"''<>`]*$|^https?://youtu\.be/[\w-]{6,}[^\s"''<>`]*$'
+$SinWinget = 'Falta winget («Instalador de aplicación» de Microsoft Store), que hace falta para instalar yt-dlp y FFmpeg.'
 
-function Test-Ocupado { return $script:Job -and @('instalando', 'video', 'audio', 'uniendo') -contains $script:Job.fase }
+# La dirección lista para yt-dlp, o $null si no es de un video de YouTube.
+function ConvertTo-UrlYouTube($url) {
+  if (-not ($url -is [string])) { return $null }
+  $url = $url.Trim()
+  if ($url -notmatch '^https?://') { $url = "https://$url" }
+  if ($url -notmatch $UrlYouTube) { return $null }
+  return $url
+}
 
-function Set-JobError([string]$mensaje) {
-  $script:Job.fase = 'error'
-  $script:Job.error = $mensaje
-  $script:Job.proc = $null
+function Join-Args($argv) { return (($argv | ForEach-Object { ConvertTo-Arg $_ }) -join ' ') }
+
+function Get-Faltan {
+  $cola = @()
+  if (-not (Find-YtDlp)) { $cola += 'yt-dlp.yt-dlp' }
+  if (-not (Find-FFmpeg)) { $cola += 'Gyan.FFmpeg' }
+  return $cola
+}
+
+function New-Id { return [guid]::NewGuid().ToString('N').Substring(0, 12) }
+
+function Set-Fallo($t, [string]$mensaje) {
+  $t.fase = 'error'
+  $t.error = $mensaje
+  $t.proc = $null
   Write-Host "  Error: $mensaje"
 }
 
-function Start-Siguiente {
-  $j = $script:Job
-  if ($j.cola.Count -gt 0) {
-    $id = $j.cola[0]
-    $j.cola = @($j.cola | Select-Object -Skip 1)
-    $winget = Find-WinGet
-    if (-not $winget) { Set-JobError 'Falta winget («Instalador de aplicación» de Microsoft Store), que hace falta para instalar yt-dlp y FFmpeg.'; return }
-    $j.fase = 'instalando'
-    $j.paquete = $Paquetes[$id]
-    $j.instalandoId = $id
-    Write-Host "  Instalando $($Paquetes[$id]) con winget..."
-    $j.proc = New-Object NavajaProceso($winget, "install --id $id -e --silent --accept-source-agreements --accept-package-agreements")
+# Instala con winget el siguiente paquete de la cola de $t (la consulta o la descarga).
+function Start-Instalacion($t) {
+  $id = $t.cola[0]
+  $t.cola = @($t.cola | Select-Object -Skip 1)
+  $winget = Find-WinGet
+  if (-not $winget) { Set-Fallo $t $SinWinget; return }
+  $t.fase = 'instalando'
+  $t.paquete = $Paquetes[$id]
+  $t.instalandoId = $id
+  Write-Host "  Instalando $($Paquetes[$id]) con winget..."
+  $t.proc = New-Object NavajaProceso($winget, "install --id $id -e --silent --accept-source-agreements --accept-package-agreements")
+}
+
+# Al terminar winget: $null si el paquete quedó instalado, o el mensaje de error.
+function Test-Instalado($t, [int]$codigo) {
+  $ok = if ($t.instalandoId -eq 'yt-dlp.yt-dlp') { Find-YtDlp } else { Find-FFmpeg }
+  if ($ok) { return $null }
+  $detalle = ($t.proc.Ultimas() | Select-Object -Last 1)
+  return "No se pudo instalar $($t.paquete) (winget terminó con el código $codigo). $detalle"
+}
+
+function Stop-Proceso($proc) {
+  if ($proc -and -not $proc.Termino) {
+    & taskkill.exe /T /F /PID $proc.Proceso.Id 2>&1 | Out-Null
+    try { $proc.Proceso.WaitForExit(5000) | Out-Null } catch { }
+  }
+}
+
+# El error de yt-dlp, en español cuando es de los más comunes.
+function Get-ErrorYtDlp($p, [int]$codigo) {
+  $msg = $p.Error
+  if (-not $msg) { $msg = ($p.Ultimas() | Select-Object -Last 1) }
+  if (-not $msg) { $msg = "yt-dlp terminó con el código $codigo." }
+  $msg = $msg -replace '^ERROR:\s*', '' -replace '^\[[^\]]+\]\s*[\w-]+:\s*', ''
+  if ($msg -match 'not a bot') { return 'YouTube está pidiendo confirmar que no eres un robot y bloquea las descargas desde esta conexión. Suele pasar con VPN, redes de empresa o tras muchas descargas seguidas: prueba más tarde o desde otra red.' }
+  if ($msg -match 'Private video') { return 'El video es privado.' }
+  if ($msg -match 'Video unavailable|This video is unavailable') { return 'El video no está disponible (puede haberse borrado o estar bloqueado en tu país).' }
+  if ($msg -match 'confirm your age|age-restricted') { return 'El video tiene restricción de edad y YouTube exige iniciar sesión para verlo.' }
+  if ($msg -match 'members-only|Join this channel') { return 'El video es solo para miembros del canal.' }
+  if ($msg -match 'Requested format is not available') { return 'Esa calidad ya no está disponible para este video. Busca el video otra vez y elige otra.' }
+  if ($msg -match 'Unable to download|getaddrinfo|timed out|Connection') { return "No se pudo conectar con YouTube. Revisa tu conexión a internet. ($msg)" }
+  return $msg
+}
+
+# ---------- Consulta: título, duración y calidades de un video ----------
+
+$script:Info = $null
+
+function Get-InfoData {
+  $i = $script:Info
+  if (-not $i) { return @{ fase = 'ninguno' } }
+  return @{
+    id = $i.id; url = $i.url; fase = $i.fase; paquete = $i.paquete; error = $i.error
+    titulo = $i.titulo; canal = $i.canal; duracion = $i.duracion; miniatura = $i.miniatura
+    calidades = @($i.calidades); audioBytes = $i.audioBytes
+  }
+}
+
+function Stop-Info {
+  if ($script:Info) { Stop-Proceso $script:Info.proc; $script:Info.proc = $null }
+}
+
+function Start-Info($url) {
+  $u = ConvertTo-UrlYouTube $url
+  if (-not $u) { return @(400, @{ error = 'Esa dirección no es de un video de YouTube.' }) }
+  Stop-Info
+  $script:Info = @{
+    id = (New-Id); url = $u; fase = 'buscando'; cola = @(Get-Faltan); proc = $null; paquete = $null; instalandoId = $null; error = $null
+    titulo = $null; canal = $null; duracion = 0; miniatura = $null; calidades = @(); audioBytes = 0
+  }
+  Step-Info
+  return @(200, (Get-InfoData))
+}
+
+function Step-Info {
+  $i = $script:Info
+  if ($i.cola.Count -gt 0) { Start-Instalacion $i; return }
+  $yt = Find-YtDlp
+  if (-not $yt) { Set-Fallo $i 'No se encontró yt-dlp.'; return }
+  $i.fase = 'buscando'
+  $i.paquete = $null
+  $argv = @(
+    '--no-playlist', '--skip-download', '--encoding', 'utf-8',
+    '--print', '%(.{title,channel,duration,thumbnail})j',
+    '--print', '%(formats.:.{format_id,height,fps,vcodec,acodec,filesize,filesize_approx,tbr})j',
+    '--', $i.url)
+  $i.proc = New-Object NavajaProceso($yt, (Join-Args $argv))
+}
+
+function Update-Info {
+  $i = $script:Info
+  if (-not $i -or -not $i.proc -or -not $i.proc.Termino) { return }
+  $p = $i.proc
+  $codigo = $p.Codigo()
+  if ($i.fase -eq 'instalando') {
+    $e = Test-Instalado $i $codigo
+    if ($e) { Set-Fallo $i $e } else { $i.proc = $null; Step-Info }
     return
   }
+  $salida = @($p.Salida())
+  $lineaMeta = $salida | Where-Object { $_.StartsWith('{') } | Select-Object -First 1
+  $lineaFormatos = $salida | Where-Object { $_.StartsWith('[{') } | Select-Object -First 1
+  if ($codigo -ne 0 -or -not $lineaMeta -or -not $lineaFormatos) { Set-Fallo $i (Get-ErrorYtDlp $p $codigo); return }
+  try {
+    $meta = $lineaMeta | ConvertFrom-Json
+    # En PowerShell 5.1, ConvertFrom-Json entrega la lista entera como un solo objeto: hay que desenvolverla.
+    $formatos = @(($lineaFormatos | ConvertFrom-Json) | ForEach-Object { $_ })
+  } catch { Set-Fallo $i 'No se pudo leer la información del video.'; return }
+
+  $dur = 0.0
+  if ($meta.duration) { $dur = [double]$meta.duration }
+  $peso = {
+    param($f)
+    if ($f.filesize) { return [double]$f.filesize }
+    if ($f.filesize_approx) { return [double]$f.filesize_approx }
+    if ($f.tbr -and $dur) { return [double]$f.tbr * 1000 / 8 * $dur }
+    return 0.0
+  }
+  $audio = ($formatos | Where-Object { $_.vcodec -eq 'none' -and $_.acodec -and $_.acodec -ne 'none' } |
+    ForEach-Object { & $peso $_ } | Measure-Object -Maximum).Maximum
+  if (-not $audio) { $audio = 0 }
+  $videos = $formatos | Where-Object { $_.vcodec -and $_.vcodec -ne 'none' -and $_.height -gt 0 }
+  $calidades = @($videos | Group-Object { [int]$_.height } | ForEach-Object {
+      $max = ($_.Group | ForEach-Object { & $peso $_ } | Measure-Object -Maximum).Maximum
+      $fps = ($_.Group | ForEach-Object { if ($_.fps) { [double]$_.fps } else { 0 } } | Measure-Object -Maximum).Maximum
+      [pscustomobject]@{ altura = [int]$_.Name; fps = [int][math]::Round($fps); bytes = $(if ($max) { [int64]($max + $audio) } else { 0 }) }
+    } | Sort-Object altura -Descending)
+
+  $i.titulo = $meta.title
+  $i.canal = $meta.channel
+  $i.duracion = $dur
+  $i.miniatura = $meta.thumbnail
+  $i.calidades = $calidades
+  $i.audioBytes = [int64]$audio
+  $i.fase = 'listo'
+  $i.proc = $null
+  Write-Host "  Calidades de «$($meta.title)»: $(($calidades | ForEach-Object { "$($_.altura)p" }) -join ', ')"
+}
+
+# ---------- La descarga en curso (una a la vez) ----------
+
+$script:Job = $null
+$FasesActivas = @('instalando', 'video', 'audio', 'uniendo', 'convirtiendo')
+
+function Test-Ocupado { return $script:Job -and $FasesActivas -contains $script:Job.fase }
+
+function Step-Descarga {
+  $j = $script:Job
+  if ($j.cola.Count -gt 0) { Start-Instalacion $j; return }
   $yt = Find-YtDlp
   $ff = Find-FFmpeg
-  if (-not $yt) { Set-JobError 'No se encontró yt-dlp después de instalarlo.'; return }
-  if (-not $ff) { Set-JobError 'No se encontró FFmpeg después de instalarlo.'; return }
+  if (-not $yt) { Set-Fallo $j 'No se encontró yt-dlp después de instalarlo.'; return }
+  if (-not $ff) { Set-Fallo $j 'No se encontró FFmpeg después de instalarlo.'; return }
   New-Item -ItemType Directory -Force -Path $Carpeta | Out-Null
   foreach ($f in @($j.archivoTxt, $j.tituloTxt)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
-  $argv = @(
-    '--ffmpeg-location', $ff,
-    '-f', 'bestvideo+bestaudio/best',
-    '--merge-output-format', 'mkv',
+  if ($j.tipo -eq 'audio') {
+    $formato = @(
+      '-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', "$($j.kbps)K",
+      '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg',
+      '-o', "%(title)s [%(id)s] $($j.kbps)kbps.%(ext)s")
+  } else {
+    $f = if ($j.altura) { "bv*[height<=$($j.altura)]+ba/b[height<=$($j.altura)]/bv*+ba/b" } else { 'bv*+ba/b' }
+    $formato = @('-f', $f, '--merge-output-format', 'mkv', '-o', '%(title)s [%(id)s] %(height)sp.%(ext)s')
+  }
+  $argv = @('--ffmpeg-location', $ff) + $formato + @(
     '--no-playlist', '--newline', '--no-mtime', '--no-simulate', '--encoding', 'utf-8',
     '-P', $Carpeta,
-    '-o', '%(title)s [%(id)s].%(ext)s',
     '--progress-template', 'download:NAVAJA|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '--print-to-file', 'before_dl:%(title)s', $j.tituloTxt,
     '--print-to-file', 'after_move:filepath', $j.archivoTxt,
     '--', $j.url)
-  $j.fase = 'video'
+  $j.fase = if ($j.tipo -eq 'audio') { 'audio' } else { 'video' }
   $j.paquete = $null
-  Write-Host "  Descargando $($j.url)"
-  $j.proc = New-Object NavajaProceso($yt, (($argv | ForEach-Object { ConvertTo-Arg $_ }) -join ' '))
+  Write-Host "  Descargando $($j.url) ($($j.calidad))"
+  $j.proc = New-Object NavajaProceso($yt, (Join-Args $argv))
 }
 
 function Read-Primera([string]$path) {
@@ -229,7 +406,8 @@ function Update-Job {
   $p = $j.proc
   if ($j.fase -ne 'instalando') {
     if (-not $j.titulo) { $j.titulo = Read-Primera $j.tituloTxt }
-    if ($p.Uniendo) { $j.fase = 'uniendo' }
+    if ($j.tipo -eq 'audio') { if ($p.Convirtiendo) { $j.fase = 'convirtiendo' } }
+    elseif ($p.Uniendo) { $j.fase = 'uniendo' }
     elseif ($p.Destinos().Count -ge 2) { $j.fase = 'audio' }
     $partes = $p.Progreso -split '\|'
     if ($partes.Count -ge 4) {
@@ -243,14 +421,8 @@ function Update-Job {
   if (-not $p.Termino) { return }
   $codigo = $p.Codigo()
   if ($j.fase -eq 'instalando') {
-    $ok = if ($j.instalandoId -eq 'yt-dlp.yt-dlp') { Find-YtDlp } else { Find-FFmpeg }
-    if (-not $ok) {
-      $detalle = ($p.Ultimas() | Select-Object -Last 1)
-      Set-JobError "No se pudo instalar $($j.paquete) (winget terminó con el código $codigo). $detalle"
-      return
-    }
-    $j.proc = $null
-    Start-Siguiente
+    $e = Test-Instalado $j $codigo
+    if ($e) { Set-Fallo $j $e } else { $j.proc = $null; Step-Descarga }
     return
   }
   $archivo = Read-Primera $j.archivoTxt
@@ -262,33 +434,22 @@ function Update-Job {
     Write-Host "  Listo: $archivo"
     return
   }
-  $msg = $p.Error
-  if (-not $msg) { $msg = ($p.Ultimas() | Select-Object -Last 1) }
-  if (-not $msg) { $msg = "yt-dlp terminó con el código $codigo." }
-  $msg = $msg -replace '^ERROR:\s*', '' -replace '^\[[^\]]+\]\s*[\w-]+:\s*', ''
-  # Los errores más comunes, en español. El resto se muestra como lo da yt-dlp.
-  if ($msg -match 'not a bot') { $msg = 'YouTube está pidiendo confirmar que no eres un robot y bloquea las descargas desde esta conexión. Suele pasar con VPN, redes de empresa o tras muchas descargas seguidas: prueba más tarde o desde otra red.' }
-  elseif ($msg -match 'Private video') { $msg = 'El video es privado.' }
-  elseif ($msg -match 'Video unavailable|This video is unavailable') { $msg = 'El video no está disponible (puede haberse borrado o estar bloqueado en tu país).' }
-  elseif ($msg -match 'confirm your age|age-restricted') { $msg = 'El video tiene restricción de edad y YouTube exige iniciar sesión para verlo.' }
-  elseif ($msg -match 'members-only|Join this channel') { $msg = 'El video es solo para miembros del canal.' }
-  elseif ($msg -match 'Unable to download|getaddrinfo|timed out|Connection') { $msg = "No se pudo conectar con YouTube. Revisa tu conexión a internet. ($msg)" }
-  Set-JobError $msg
+  Set-Fallo $j (Get-ErrorYtDlp $p $codigo)
 }
 
 function Stop-Descarga {
   $j = $script:Job
   if (-not (Test-Ocupado)) { return $false }
-  if ($j.proc -and -not $j.proc.Termino) {
-    & taskkill.exe /T /F /PID $j.proc.Proceso.Id 2>&1 | Out-Null
-    try { $j.proc.Proceso.WaitForExit(5000) | Out-Null } catch { }
-  }
+  Stop-Proceso $j.proc
   # Borra lo que quedó a medias de esta descarga (solo dentro de la carpeta de descargas).
   if ($j.fase -ne 'instalando' -and $j.proc) {
     foreach ($d in $j.proc.Destinos()) {
       $full = if ([IO.Path]::IsPathRooted($d)) { $d } else { Join-Path $Carpeta $d }
       if (-not $full.StartsWith($Carpeta + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-      foreach ($f in @($full, "$full.part", "$full.ytdl")) {
+      $temp = Join-Path ([IO.Path]::GetDirectoryName($full)) ([IO.Path]::GetFileNameWithoutExtension($full) + '.temp' + [IO.Path]::GetExtension($full))
+      # Para el MP3, yt-dlp guarda la miniatura junto al archivo antes de meterla como carátula.
+      $base = Join-Path ([IO.Path]::GetDirectoryName($full)) ([IO.Path]::GetFileNameWithoutExtension($full))
+      foreach ($f in @($full, "$full.part", "$full.ytdl", $temp, "$base.jpg", "$base.webp", "$base.png")) {
         if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
       }
     }
@@ -303,31 +464,40 @@ function Get-JobInfo {
   $j = $script:Job
   if (-not $j) { return @{ fase = 'ninguno' } }
   return @{
-    id = $j.id; url = $j.url; fase = $j.fase; paquete = $j.paquete
+    id = $j.id; url = $j.url; fase = $j.fase; paquete = $j.paquete; tipo = $j.tipo; calidad = $j.calidad
     porcentaje = $j.porcentaje; velocidad = $j.velocidad; eta = $j.eta
     titulo = $j.titulo; archivo = $j.archivo; error = $j.error
   }
 }
 
-# Misma regla que la Navaja: un video de youtube.com o youtu.be, sin espacios ni comillas.
-$UrlYouTube = '^https?://((www|m|music)\.)?youtube\.com/(watch\?[^\s"''<>`]*v=[\w-]{6,}|shorts/[\w-]{6,}|live/[\w-]{6,}|embed/[\w-]{6,})[^\s"''<>`]*$|^https?://youtu\.be/[\w-]{6,}[^\s"''<>`]*$'
-
-function Start-Descarga([string]$url) {
-  $url = $url.Trim()
-  if ($url -notmatch '^https?://') { $url = "https://$url" }
-  if ($url -notmatch $UrlYouTube) { return @(400, @{ error = 'Esa dirección no es de un video de YouTube.' }) }
+function Start-Descarga($json) {
+  $url = ConvertTo-UrlYouTube $json.url
+  if (-not $url) { return @(400, @{ error = 'Esa dirección no es de un video de YouTube.' }) }
+  $tipo = if ($json.tipo) { $json.tipo } else { 'video' }
+  if (@('video', 'audio') -notcontains $tipo) { return @(400, @{ error = 'El tipo debe ser video o audio.' }) }
+  $altura = $null
+  $kbps = $null
+  if ($tipo -eq 'video' -and $null -ne $json.altura) {
+    if (-not ($json.altura -is [int] -or $json.altura -is [long]) -or $json.altura -lt 144 -or $json.altura -gt 4320) { return @(400, @{ error = 'Calidad de video no válida.' }) }
+    $altura = [int]$json.altura
+  }
+  if ($tipo -eq 'audio') {
+    $kbps = if ($null -ne $json.kbps) { $json.kbps } else { 192 }
+    if (@(128, 192, 320) -notcontains $kbps) { return @(400, @{ error = 'La calidad del MP3 debe ser 128, 192 o 320 kbps.' }) }
+    $kbps = [int]$kbps
+  }
   if (Test-Ocupado) { return @(409, @{ error = 'Ya hay una descarga en curso.'; trabajo = (Get-JobInfo) }) }
-  $id = [guid]::NewGuid().ToString('N').Substring(0, 12)
-  $cola = @()
-  if (-not (Find-YtDlp)) { $cola += 'yt-dlp.yt-dlp' }
-  if (-not (Find-FFmpeg)) { $cola += 'Gyan.FFmpeg' }
+  if ($script:Info -and $script:Info.fase -eq 'instalando') { return @(409, @{ error = 'Espera a que terminen de instalarse yt-dlp y FFmpeg.' }) }
+  $id = New-Id
+  $calidad = if ($tipo -eq 'audio') { "MP3 $kbps kbps" } elseif ($altura) { "${altura}p" } else { 'Mejor calidad' }
   $script:Job = @{
-    id = $id; url = $url; fase = 'video'; cola = $cola; proc = $null; paquete = $null; instalandoId = $null
+    id = $id; url = $url; tipo = $tipo; altura = $altura; kbps = $kbps; calidad = $calidad
+    fase = $tipo; cola = @(Get-Faltan); proc = $null; paquete = $null; instalandoId = $null
     porcentaje = 0; velocidad = ''; eta = ''; titulo = $null; archivo = $null; error = $null
     archivoTxt = (Join-Path $Datos "$id-archivo.txt"); tituloTxt = (Join-Path $Datos "$id-titulo.txt")
   }
   Get-ChildItem -LiteralPath $Datos -Filter '*.txt' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-  Start-Siguiente
+  Step-Descarga
   return @(200, (Get-JobInfo))
 }
 
@@ -399,6 +569,7 @@ function Invoke-Ruta($req) {
     switch ($req.ruta) {
       '/estado' { return @(200, @{ app = 'navaja-ayudante'; version = $Version; ytdlp = (Find-YtDlp); ffmpeg = (Find-FFmpeg); winget = [bool](Find-WinGet); carpeta = $Carpeta }) }
       '/trabajo' { return @(200, (Get-JobInfo)) }
+      '/info' { return @(200, (Get-InfoData)) }
       default { return @(404, @{ error = 'No existe.' }) }
     }
   }
@@ -412,7 +583,11 @@ function Invoke-Ruta($req) {
   switch ($req.ruta) {
     '/descargar' {
       if (-not $json -or -not ($json.url -is [string])) { return @(400, @{ error = 'Falta la dirección del video.' }) }
-      return Start-Descarga $json.url
+      return Start-Descarga $json
+    }
+    '/info' {
+      if (-not $json -or -not ($json.url -is [string])) { return @(400, @{ error = 'Falta la dirección del video.' }) }
+      return Start-Info $json.url
     }
     '/cancelar' { return @(200, @{ cancelado = (Stop-Descarga); trabajo = (Get-JobInfo) }) }
     '/abrir' {
@@ -455,7 +630,8 @@ Write-Host 'Deja esta ventana abierta (puede estar minimizada) mientras uses la 
 
 try {
   while ($true) {
-    try { Update-Job } catch { if ($script:Job) { Set-JobError $_.Exception.Message } }
+    try { Update-Job } catch { if ($script:Job) { Set-Fallo $script:Job $_.Exception.Message } }
+    try { Update-Info } catch { if ($script:Info) { Set-Fallo $script:Info $_.Exception.Message } }
     if ($listener.Pending()) {
       $client = $listener.AcceptTcpClient()
       try { Invoke-Cliente $client } catch { } finally { $client.Close() }
@@ -465,5 +641,6 @@ try {
   }
 } finally {
   if (Test-Ocupado) { Stop-Descarga | Out-Null }
+  Stop-Info
   $listener.Stop()
 }
