@@ -7361,7 +7361,8 @@ tool({
     const opts = h('div', { class: 'yt-opts', role: 'radiogroup', 'aria-label': 'Calidad' });
     const go = btn('Descargar', () => start(), { icon: 'down', primary: true });
     const goText = go.querySelector('.face > span:last-child');
-    const choose = h('div', { class: 'yt-choose' }, tipo, opts, row(go));
+    const optsNote = h('p', { class: 'note' });
+    const choose = h('div', { class: 'yt-choose' }, tipo, opts, optsNote, row(go));
     const quality = panel('Calidad', card, infoMeter, infoStatus, choose);
 
     /* --- Descarga --- */
@@ -7436,18 +7437,28 @@ tool({
         const kbps = ctx.get('kbps', 192);
         opts.replaceChildren(...YT_KBPS.map(k => option(k === kbps, () => { ctx.set('kbps', k); paintOptions(); paintGo(); },
           `${k} kbps`, k === 128 ? 'Básica' : k === 192 ? 'Buena' : 'Máxima', ytSize(info.duracion * k * 1000 / 8))));
+        const src = info.audioKbps ? `${info.audioCodec || 'audio'} a unos ${info.audioKbps} kbps` : 'su mejor calidad';
+        optsNote.textContent = `YouTube entrega el sonido en ${src}, y el MP3 se convierte desde ahí. Un MP3 de 320 kbps pierde lo mínimo en esa conversión, pero no puede sonar mejor que el original.`;
       } else if (!list.length) {
         opts.replaceChildren(h('p', { class: 'note', text: 'YouTube no informó calidades para este video: se bajará la mejor disponible.' }));
+        optsNote.textContent = '';
       } else {
         opts.replaceChildren(...list.map(q => option(q.altura === altura, () => { altura = q.altura; ctx.set('altura', q.altura); paintOptions(); paintGo(); },
-          ytHeightName(q.altura, q.fps), ytHeightTag(q.altura), ytSize(q.bytes))));
+          ytHeightName(q.altura, q.fps), ytHeightTag(q.altura), [ytSize(q.bytes), q.codec].filter(Boolean).join(' · '))));
+        const q = list.find(x => x.altura === altura);
+        const bits = [];
+        if (q && q.codec) bits.push(`Imagen en ${q.codec}${q.kbps ? ` a ${fmtNum(q.kbps)} kbps` : ''}`);
+        if (info.audioKbps) bits.push(`sonido en ${info.audioCodec} a ${info.audioKbps} kbps`);
+        optsNote.textContent = bits.length
+          ? `${bits.join(' y ')}: es la mejor versión que YouTube tiene en esa calidad, y se guarda sin recomprimir.${q && q.codec === 'AV1' ? ' AV1 pesa menos que VP9 o H.264 con una nitidez parecida.' : ''}`
+          : '';
       }
     }
 
     function choice() {
       if (tipo.value === 'audio') { const k = ctx.get('kbps', 192); return { tipo: 'audio', kbps: k, label: `MP3 ${k} kbps` }; }
       const q = (info && info.calidades || []).find(x => x.altura === altura);
-      return q ? { tipo: 'video', altura: q.altura, label: ytHeightName(q.altura, q.fps) } : { tipo: 'video', label: 'mejor calidad' };
+      return q ? { tipo: 'video', altura: q.altura, formato: q.formato, label: ytHeightName(q.altura, q.fps) } : { tipo: 'video', label: 'mejor calidad' };
     }
 
     function paintGo() {
@@ -7565,6 +7576,7 @@ tool({
       const c = choice();
       const req = { url: info.url, tipo: c.tipo };
       if (c.altura) req.altura = c.altura;
+      if (c.formato) req.formato = c.formato;
       if (c.kbps) req.kbps = c.kbps;
       go.disabled = true;
       try {

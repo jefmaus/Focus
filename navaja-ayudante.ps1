@@ -13,7 +13,7 @@
 param([switch]$Instalar, [switch]$Desinstalar)
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.2'
+$Version = '1.3'
 $Puerto = 47823
 $Datos = Join-Path $env:LOCALAPPDATA 'NavajaAyudante'
 $Atajo = Join-Path ([Environment]::GetFolderPath('Startup')) 'Ayudante de la Navaja.lnk'
@@ -270,7 +270,7 @@ function Get-InfoData {
   return @{
     id = $i.id; url = $i.url; fase = $i.fase; paquete = $i.paquete; error = $i.error
     titulo = $i.titulo; canal = $i.canal; duracion = $i.duracion; miniatura = $i.miniatura
-    calidades = @($i.calidades); audioBytes = $i.audioBytes
+    calidades = @($i.calidades); audioBytes = $i.audioBytes; audioCodec = $i.audioCodec; audioKbps = $i.audioKbps
   }
 }
 
@@ -300,7 +300,7 @@ function Step-Info {
   $argv = @(
     '--no-playlist', '--skip-download', '--encoding', 'utf-8',
     '--print', '%(.{title,channel,duration,thumbnail})j',
-    '--print', '%(formats.:.{format_id,height,fps,vcodec,acodec,filesize,filesize_approx,tbr})j',
+    '--print', '%(formats.:.{format_id,height,fps,vcodec,acodec,abr,filesize,filesize_approx,tbr})j',
     '--', $i.url)
   $i.proc = New-Object NavajaProceso($yt, (Join-Args $argv))
 }
@@ -334,14 +334,36 @@ function Update-Info {
     if ($f.tbr -and $dur) { return [double]$f.tbr * 1000 / 8 * $dur }
     return 0.0
   }
-  $audio = ($formatos | Where-Object { $_.vcodec -eq 'none' -and $_.acodec -and $_.acodec -ne 'none' } |
-    ForEach-Object { & $peso $_ } | Measure-Object -Maximum).Maximum
-  if (-not $audio) { $audio = 0 }
-  $videos = $formatos | Where-Object { $_.vcodec -and $_.vcodec -ne 'none' -and $_.height -gt 0 }
-  $calidades = @($videos | Group-Object { [int]$_.height } | ForEach-Object {
-      $max = ($_.Group | ForEach-Object { & $peso $_ } | Measure-Object -Maximum).Maximum
-      $fps = ($_.Group | ForEach-Object { if ($_.fps) { [double]$_.fps } else { 0 } } | Measure-Object -Maximum).Maximum
-      [pscustomobject]@{ altura = [int]$_.Name; fps = [int][math]::Round($fps); bytes = $(if ($max) { [int64]($max + $audio) } else { 0 }) }
+  # yt-dlp entrega los formatos ordenados de peor a mejor según su propio criterio: el último de cada
+  # altura es el que bajaría «bv*[height<=ALTURA]», y el último de solo audio es el que bajaría «ba».
+  # La ficha muestra justo esos, para que el tamaño anunciado sea el del archivo que se descarga.
+  $codec = {
+    param($c)
+    if ($c -match '^av01') { return 'AV1' }
+    if ($c -match '^vp0?9') { return 'VP9' }
+    if ($c -match '^(avc1|h264)') { return 'H.264' }
+    if ($c -match '^(hev1|hvc1|h265)') { return 'H.265' }
+    if ($c -match '^opus') { return 'Opus' }
+    if ($c -match '^mp4a') { return 'AAC' }
+    return ($c -split '\.')[0]
+  }
+  $mejorAudio = $formatos | Where-Object { $_.vcodec -eq 'none' -and $_.acodec -and $_.acodec -ne 'none' -and ((& $peso $_) -gt 0) } | Select-Object -Last 1
+  $audio = if ($mejorAudio) { & $peso $mejorAudio } else { 0 }
+  $porAltura = [ordered]@{}
+  foreach ($f in $formatos) {
+    if ($f.vcodec -and $f.vcodec -ne 'none' -and $f.height -gt 0) { $porAltura[[string][int]$f.height] = $f }
+  }
+  $calidades = @($porAltura.Values | ForEach-Object {
+      $v = & $peso $_
+      $conAudio = $_.acodec -and $_.acodec -ne 'none'
+      [pscustomobject]@{
+        altura = [int]$_.height
+        fps = $(if ($_.fps) { [int][math]::Round([double]$_.fps) } else { 0 })
+        formato = [string]$_.format_id
+        codec = (& $codec $_.vcodec)
+        kbps = $(if ($_.tbr) { [int][math]::Round([double]$_.tbr) } else { 0 })
+        bytes = $(if ($v) { [int64]($v + $(if ($conAudio) { 0 } else { $audio })) } else { 0 })
+      }
     } | Sort-Object altura -Descending)
 
   $i.titulo = $meta.title
@@ -350,6 +372,8 @@ function Update-Info {
   $i.miniatura = $meta.thumbnail
   $i.calidades = $calidades
   $i.audioBytes = [int64]$audio
+  $i.audioCodec = $(if ($mejorAudio) { & $codec $mejorAudio.acodec } else { $null })
+  $i.audioKbps = $(if ($mejorAudio -and $mejorAudio.abr) { [int][math]::Round([double]$mejorAudio.abr) } else { 0 })
   $i.fase = 'listo'
   $i.proc = $null
   Write-Host "  Calidades de «$($meta.title)»: $(($calidades | ForEach-Object { "$($_.altura)p" }) -join ', ')"
@@ -378,6 +402,7 @@ function Step-Descarga {
       '-o', "%(title)s [%(id)s] $($j.kbps)kbps.%(ext)s")
   } else {
     $f = if ($j.altura) { "bv*[height<=$($j.altura)]+ba/b[height<=$($j.altura)]/bv*+ba/b" } else { 'bv*+ba/b' }
+    if ($j.formato) { $f = "$($j.formato)+ba/$f" }
     $formato = @('-f', $f, '--merge-output-format', 'mkv', '-o', '%(title)s [%(id)s] %(height)sp.%(ext)s')
   }
   $argv = @('--ffmpeg-location', $ff) + $formato + @(
@@ -481,6 +506,12 @@ function Start-Descarga($json) {
     if (-not ($json.altura -is [int] -or $json.altura -is [long]) -or $json.altura -lt 144 -or $json.altura -gt 4320) { return @(400, @{ error = 'Calidad de video no válida.' }) }
     $altura = [int]$json.altura
   }
+  # El formato exacto que mostró la ficha (opcional): así se baja justo lo que se anunció.
+  $formato = $null
+  if ($tipo -eq 'video' -and $null -ne $json.formato) {
+    if (-not ($json.formato -is [string]) -or $json.formato -notmatch '^[\w-]{1,24}$') { return @(400, @{ error = 'Formato de video no válido.' }) }
+    $formato = $json.formato
+  }
   if ($tipo -eq 'audio') {
     $kbps = if ($null -ne $json.kbps) { $json.kbps } else { 192 }
     if (@(128, 192, 320) -notcontains $kbps) { return @(400, @{ error = 'La calidad del MP3 debe ser 128, 192 o 320 kbps.' }) }
@@ -491,7 +522,7 @@ function Start-Descarga($json) {
   $id = New-Id
   $calidad = if ($tipo -eq 'audio') { "MP3 $kbps kbps" } elseif ($altura) { "${altura}p" } else { 'Mejor calidad' }
   $script:Job = @{
-    id = $id; url = $url; tipo = $tipo; altura = $altura; kbps = $kbps; calidad = $calidad
+    id = $id; url = $url; tipo = $tipo; altura = $altura; formato = $formato; kbps = $kbps; calidad = $calidad
     fase = $tipo; cola = @(Get-Faltan); proc = $null; paquete = $null; instalandoId = $null
     porcentaje = 0; velocidad = ''; eta = ''; titulo = $null; archivo = $null; error = $null
     archivoTxt = (Join-Path $Datos "$id-archivo.txt"); tituloTxt = (Join-Path $Datos "$id-titulo.txt")
