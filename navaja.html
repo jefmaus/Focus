@@ -7270,6 +7270,9 @@ const AYUDANTE = 'http://127.0.0.1:47823';
 const YT_RE = /^https?:\/\/((www|m|music)\.)?youtube\.com\/(watch\?[^\s"'<>`]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})[^\s"'<>`]*$|^https?:\/\/youtu\.be\/[\w-]{6,}[^\s"'<>`]*$/;
 const normYt = s => { s = s.trim(); return s && !/^https?:\/\//i.test(s) ? `https://${s}` : s; };
 const YT_BUSY = ['instalando', 'video', 'audio', 'uniendo', 'convirtiendo'];
+// «Limpiar todo» también le pide al ayudante que olvide la última descarga y consulta; la herramienta
+// espera esa respuesta antes de volver a preguntarle, para no mostrarlas otra vez.
+let ytForgetting = null;
 
 async function ayudante(path, body) {
   const ctl = new AbortController();
@@ -7315,6 +7318,7 @@ tool({
   desc: 'Pega la dirección de un video, elige la calidad o solo el audio en MP3, y bájalo.',
   keywords: 'youtube video descargar bajar guardar yt-dlp ffmpeg mkv mp3 audio musica calidad 1080 4k shorts',
   icon: '<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/>',
+  reset() { ytForgetting = ayudante('/olvidar', {}).catch(() => {}); },
   render(body, ctx) {
     let alive = true;
     let timer = 0;
@@ -7534,6 +7538,7 @@ tool({
     async function tick() {
       clearTimeout(timer);
       if (!alive) return;
+      if (ytForgetting) { await ytForgetting; ytForgetting = null; if (!alive) return; }
       try {
         if (!online) {
           setOnline(true, await ayudante('/estado'));

@@ -13,7 +13,7 @@
 param([switch]$Instalar, [switch]$Desinstalar)
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.1'
+$Version = '1.2'
 $Puerto = 47823
 $Datos = Join-Path $env:LOCALAPPDATA 'NavajaAyudante'
 $Atajo = Join-Path ([Environment]::GetFolderPath('Startup')) 'Ayudante de la Navaja.lnk'
@@ -590,6 +590,12 @@ function Invoke-Ruta($req) {
       return Start-Info $json.url
     }
     '/cancelar' { return @(200, @{ cancelado = (Stop-Descarga); trabajo = (Get-JobInfo) }) }
+    '/olvidar' {
+      # «Limpiar todo» de la Navaja: olvida la última descarga y la última consulta, salvo lo que esté en marcha.
+      if (-not (Test-Ocupado)) { $script:Job = $null }
+      if ($script:Info -and $script:Info.fase -ne 'instalando') { Stop-Info; $script:Info = $null }
+      return @(200, @{ ok = $true })
+    }
     '/abrir' {
       New-Item -ItemType Directory -Force -Path $Carpeta | Out-Null
       $a = if ($json -and $json.archivo -is [string]) { $json.archivo } else { $null }
