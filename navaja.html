@@ -7370,9 +7370,9 @@ tool({
     const cancelBtn = btn('Cancelar', async () => {
       try { showJob((await ayudante('/cancelar', {})).trabajo); } catch (e) { toast(e.message); }
     }, { icon: 'clear', small: true });
-    const showBtn = btn('Mostrar archivo', () => abrir(job && job.archivo), { small: true });
-    const folderBtn = btn('Abrir carpeta', () => abrir(null), { small: true });
-    const progress = panel('Descarga', title, phase, meter, detail, result, row(cancelBtn, showBtn, folderBtn));
+    // Para ir al archivo está solo el botón de carpeta de cada descarga en «Descargados».
+    const cancelRow = row(cancelBtn);
+    const progress = panel('Descarga', title, phase, meter, detail, result, cancelRow);
 
     const histList = h('ul', { class: 'list' });
     const history = panel('Descargados', histList);
@@ -7521,9 +7521,7 @@ tool({
       if (job.fase === 'listo') result.show(job.archivo ? `Guardado: ${job.archivo.split('\\').pop()}` : 'Guardado.', 'ok');
       else if (job.fase === 'error') result.show(job.error || 'Error desconocido.', 'bad');
       else result.show('');
-      cancelBtn.hidden = !busy();
-      showBtn.hidden = job.fase !== 'listo' || !job.archivo;
-      folderBtn.hidden = busy();
+      cancelRow.hidden = !busy();
       if (job.fase === 'listo' && job.archivo) {
         const list = ctx.get('hist', []);
         if (!list.some(it => it.id === job.id)) {
