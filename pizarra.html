@@ -399,6 +399,7 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
 
 <div class="pop" id="inkPop" hidden>
   <h3>Trazo y texto</h3>
+  <button class="nofill" id="noStroke" title="Solo para rectángulos y óvalos"><i></i> Sin trazo <small>(formas)</small></button>
   <div class="swatches" id="inkSwatches"></div>
   <label class="custom"><input type="color" id="inkCustom"> Otro color…</label>
 </div>
@@ -506,7 +507,7 @@ function contrast(a, b) {
    Una pizarra guarda sus elementos como vectores, así se pueden mover, deshacer y exportar a
    cualquier tamaño. Las coordenadas son píxeles de la pizarra; la vista puede desplazarse.
    - stroke: { pts: [x, y, f, …] } donde f multiplica el grosor (presión del lápiz).
-   - rect y ellipse llevan además fill? (color de relleno; sin él quedan huecas).
+   - rect y ellipse pueden llevar noBorder (sin trazo: solo el relleno) y fill? (color de relleno; sin él quedan huecas).
    - rect:   { x, y, w, h, radius? } con radius de 1 a 100: el redondeo de las cuatro esquinas en
              porcentaje, como en Fireworks. 100 = la mitad del lado menor (los extremos quedan en medio círculo).
    - ellipse: { x, y, w, h } (la caja que contiene el óvalo o el círculo).
@@ -528,6 +529,7 @@ let board = newBoard();
 let tool = 'pen';
 let ink = DEFAULT_INK;
 let fill = null;      // relleno de las formas nuevas; null = sin relleno
+let border = true;    // las formas nuevas llevan borde; «Sin trazo» lo quita
 let alpha = 100;      // opacidad de lo que se dibuje o escriba, en %
 let widthIdx = 1;
 let textSize = 32;
@@ -688,7 +690,7 @@ function drawBody(c, el) {
       c.fillStyle = el.fill;
       c.fill();
     }
-    c.stroke();
+    if (!el.noBorder) c.stroke();
     c.restore();
   } else if (el.type === 'group') {
     for (const it of el.items) drawElement(c, it);
@@ -1379,6 +1381,7 @@ canvas.addEventListener('pointerdown', e => {
   } else if (SHAPES[tool]) {
     draft = { id: uid(), type: SHAPES[tool], color: ink, lw: WIDTHS[widthIdx], x: p.x, y: p.y, w: 0, h: 0 };
     if (fill) draft.fill = fill;
+    if (!border) draft.noBorder = true;
     if (alpha < 100) draft.alpha = alpha;
     gesture = { type: 'shape', sx: p.x, sy: p.y };
   } else if (tool === 'text') {
@@ -1711,6 +1714,7 @@ function setTool(t) {
   document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
   try { localStorage.setItem('pizarra.tool', t); } catch (e) { /* sin preferencia guardada */ }
   paintCursor();
+  paintColors();
   render();
 }
 
@@ -1744,14 +1748,33 @@ function setAlpha(v) {
   paintColors();
 }
 
+// Elegir un color devuelve el borde a las formas que estaban sin trazo.
 function setInk(c, fromPicker) {
   ink = c;
+  border = true;
   const leaves = [];
-  forEachLeaf(selection(), el => { if (el.color !== c) leaves.push(el); });
+  forEachLeaf(selection(), el => { if (el.color !== c || el.noBorder) leaves.push(el); });
   if (leaves.length) {
     if (!fromPicker || !pickerSession.ink) checkpoint();
     if (fromPicker) pickerSession.ink = true;
-    for (const el of leaves) el.color = c;
+    for (const el of leaves) {
+      el.color = c;
+      delete el.noBorder;
+    }
+    changed();
+  }
+  paintColors();
+}
+
+// «Sin trazo» quita el borde de los rectángulos y óvalos seleccionados y de los que se dibujen
+// después. Los trazos del lápiz y los textos siempre llevan color.
+function setNoStroke() {
+  border = false;
+  const shapes = [];
+  forEachLeaf(selection(), el => { if (isBox(el) && !el.noBorder) shapes.push(el); });
+  if (shapes.length) {
+    checkpoint();
+    for (const el of shapes) el.noBorder = true;
     changed();
   }
   paintColors();
@@ -1788,11 +1811,15 @@ function setBg(c, fromPicker) {
 function paintColors() {
   const el = selected();
   const shown = (el && el.color) || ink;
-  $('inkChip').style.background = shown;
+  // «Sin trazo» se muestra con una forma seleccionada que no tiene borde, o al dibujar formas.
+  const noLine = el ? isBox(el) && !!el.noBorder : !border && !!SHAPES[tool];
+  $('inkChip').classList.toggle('none', noLine);
+  $('inkChip').style.background = noLine ? '' : shown;
+  $('noStroke').setAttribute('aria-pressed', String(noLine));
   $('bgChip').style.background = board.bg;
   $('inkCustom').value = shown;
   $('bgCustom').value = board.bg;
-  $('inkSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === shown)));
+  $('inkSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(!noLine && s.dataset.color === shown)));
   $('bgSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === board.bg)));
   // La opacidad mostrada es la de lo seleccionado (la del primero, si son varios) o la de lo nuevo.
   const first = selection()[0];
@@ -1837,6 +1864,7 @@ buildSwatches($('inkSwatches'), INK_SWATCHES, c => setInk(c));
 buildSwatches($('bgSwatches'), BG_SWATCHES, c => setBg(c));
 buildSwatches($('fillSwatches'), INK_SWATCHES, c => setFill(c));
 $('noFill').addEventListener('click', () => setFill(null));
+$('noStroke').addEventListener('click', setNoStroke);
 $('alphaRange').addEventListener('input', e => setAlpha(Number(e.target.value)));
 $('alphaInput').addEventListener('input', e => { if (e.target.value !== '') setAlpha(Number(e.target.value)); });
 $('alphaInput').addEventListener('change', paintColors); // corrige lo que esté fuera de rango
