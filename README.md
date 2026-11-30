@@ -281,10 +281,11 @@ Para agregar una herramienta, añade una llamada a `tool({ ... })` en el script 
 
 `pizarra.html` es una pizarra para dibujar y escribir a mano alzada. Empieza en negro con tinta blanca.
 
-- **Herramientas:** seleccionar y mover (`V`), lápiz (`P`), rectángulo (`R`, con Mayús queda cuadrado), cuadrado (`C`), texto (`T`) y borrador (`E`), que borra lo que toques. Tres grosores; en el texto cambian el tamaño de la letra.
+- **Herramientas:** seleccionar y mover (`V`), lápiz (`P`), rectángulo (`R`, con Mayús queda cuadrado), cuadrado (`C`), texto (`T`) y borrador (`E`), que borra lo que toques. Tres grosores para el lápiz y las formas.
 - **Trazo suavizado:** al soltar el lápiz el trazo se pule levemente (el mismo filtro que la Firma a mano de la Navaja). Quita el temblor del pulso sin cambiar la letra. Con un lápiz digital, la presión cambia el grosor.
 - **Mover y editar:** con **Seleccionar** arrastras cualquier trazo, forma o texto; `Supr` lo borra y doble clic sobre un texto lo edita. Con un elemento seleccionado, el color y el grosor lo cambian a él.
-- **Texto:** clic donde quieras escribir. `Ctrl+Enter` o clic fuera lo confirma; `Esc` lo cancela.
+- **Texto:** clic donde quieras escribir. `Ctrl+Enter` o clic fuera lo confirma; `Esc` lo cancela. Al confirmarlo queda seleccionado, para cambiarle el tamaño o el color enseguida.
+- **Tamaño del texto:** la lista de tamaños (de 12 a 160 px) y los botones **A−** y **A+** (o `Ctrl+−` y `Ctrl++`) cambian el texto que estás escribiendo, sin perder el foco, o el texto seleccionado. Sin texto, fijan el tamaño de los textos nuevos y se recuerda para la próxima vez.
 - **Colores:** **Trazo** y **Fondo** tienen una paleta y **Otro color…** para elegir cualquiera. Si la tinta o lo ya dibujado quedaría invisible sobre el fondo nuevo, pasa solo a blanco o negro.
 - **Deshacer y rehacer:** `Ctrl+Z` y `Ctrl+Y` (o `Ctrl+Mayús+Z`). **Limpiar** también se puede deshacer.
 - **Desplazarse:** `Espacio` + arrastrar, o arrastrar con la rueda del ratón. **Volver al inicio** regresa la vista.

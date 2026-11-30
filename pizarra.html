@@ -57,8 +57,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   padding: 6px 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: thin;
+  flex-wrap: wrap;
+  row-gap: 4px;
   flex: none;
 }
 .group { display: flex; align-items: center; gap: 2px; padding-right: 6px; margin-right: 2px; border-right: 1px solid var(--line); flex: none; }
@@ -100,6 +100,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .name:hover { border-color: var(--line); }
 .dot { display: block; border-radius: 50%; background: currentColor; }
+.aa { font-weight: 600; font-size: 13px; line-height: 1; }
+.aa.big { font-size: 18px; }
+.pm { margin-left: -4px; font-size: 12px; color: var(--muted); }
+.size {
+  height: 30px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.size:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .chip { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); box-shadow: inset 0 0 0 1px rgba(127, 127, 127, .35); }
 .chip.square { border-radius: 4px; }
 
@@ -296,6 +310,12 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
     <button class="tb" data-width="2" title="Grueso"><i class="dot" style="width:13px;height:13px"></i></button>
   </div>
 
+  <div class="group" role="group" aria-label="Tamaño del texto">
+    <button class="tb" id="textSmaller" title="Texto más pequeño (Ctrl+−)"><span class="aa">A</span><small class="pm">−</small></button>
+    <select id="textSize" class="size" title="Tamaño del texto"></select>
+    <button class="tb" id="textBigger" title="Texto más grande (Ctrl++)"><span class="aa big">A</span><small class="pm">+</small></button>
+  </div>
+
   <div class="group" role="group" aria-label="Colores">
     <button class="tb" data-pop="inkPop" title="Color del trazo, las formas y el texto"><i class="chip" id="inkChip"></i><span class="label">Trazo</span></button>
     <button class="tb" data-pop="bgPop" title="Color de fondo de la pizarra"><i class="chip square" id="bgChip"></i><span class="label">Fondo</span></button>
@@ -379,7 +399,7 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
 
 const $ = id => document.getElementById(id);
 const WIDTHS = [2, 4, 8];          // grosor del lápiz y de las formas, en px
-const TEXT_SIZES = [20, 32, 48];   // tamaño del texto para cada grosor
+const TEXT_SIZES = [12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160]; // px
 const LINE_H = 1.25;
 const DEFAULT_BG = '#000000';
 const DEFAULT_INK = '#ffffff';
@@ -425,6 +445,7 @@ let board = newBoard();
 let tool = 'pen';
 let ink = DEFAULT_INK;
 let widthIdx = 1;
+let textSize = 32;
 let undoStack = [];
 let redoStack = [];
 let selectedId = null;
@@ -740,15 +761,16 @@ const editor = $('textEditor');
 function startEdit(el, p) {
   editing = el
     ? { id: el.id, x: el.x, y: el.y, size: el.size, color: el.color }
-    : { id: null, x: p.x, y: p.y - TEXT_SIZES[widthIdx] * LINE_H / 2, size: TEXT_SIZES[widthIdx], color: ink };
+    : { id: null, x: p.x, y: p.y - textSize * LINE_H / 2, size: textSize, color: ink };
+  selectedId = null;
   editor.value = el ? el.text : '';
-  editor.style.font = fontOf(editing.size);
   editor.style.lineHeight = String(LINE_H);
   editor.style.color = editing.color;
   editor.style.caretColor = editing.color;
   placeEditor();
   editor.hidden = false;
   sizeEditor();
+  paintColors();
   render();
   // El clic que abrió el texto todavía no terminó: el foco se da después para no perderlo.
   setTimeout(() => { editor.focus(); if (el) editor.select(); }, 0);
@@ -761,6 +783,8 @@ function placeEditor() {
 }
 
 function sizeEditor() {
+  editor.style.font = fontOf(editing.size);
+  editor.style.lineHeight = String(LINE_H);
   measurer.font = fontOf(editing.size);
   const lines = editor.value.split('\n');
   const w = Math.max(...lines.map(l => measurer.measureText(l).width));
@@ -783,19 +807,61 @@ function commitText() {
       changed();
       return;
     }
-    if (el && text !== el.text) {
+    if (el && (text !== el.text || ed.size !== el.size)) {
       checkpoint();
       el.text = text;
+      el.size = ed.size;
+      textJustWritten(el);
       changed();
       return;
     }
+    if (el) textJustWritten(el);
   } else if (text.trim()) {
     checkpoint();
-    board.elements.push({ id: uid(), type: 'text', x: ed.x, y: ed.y, size: ed.size, color: ed.color, text });
+    const el = { id: uid(), type: 'text', x: ed.x, y: ed.y, size: ed.size, color: ed.color, text };
+    board.elements.push(el);
+    textJustWritten(el);
     changed();
     return;
   }
   render();
+}
+
+// El texto recién escrito queda seleccionado: así se le puede cambiar el tamaño o el color enseguida.
+function textJustWritten(el) {
+  selectedId = el.id;
+  paintColors();
+}
+
+function setTextSize(size) {
+  textSize = size;
+  try { localStorage.setItem('pizarra.textSize', String(size)); } catch (e) { /* sin preferencia guardada */ }
+  if (editing) {
+    editing.size = size;
+    sizeEditor();
+  } else {
+    const el = selected();
+    if (el && el.type === 'text' && el.size !== size) {
+      checkpoint();
+      el.size = size;
+      changed();
+    }
+  }
+  paintColors();
+}
+
+function stepTextSize(dir) {
+  const current = editing ? editing.size : (selected() && selected().type === 'text' ? selected().size : textSize);
+  const next = dir > 0 ? TEXT_SIZES.find(s => s > current) : [...TEXT_SIZES].reverse().find(s => s < current);
+  if (next) setTextSize(next);
+}
+
+for (const s of TEXT_SIZES) $('textSize').add(new Option(`${s} px`, String(s)));
+$('textSize').addEventListener('change', e => setTextSize(Number(e.target.value)));
+// Los botones A− y A+ no le quitan el foco al texto que se está escribiendo.
+for (const [id, dir] of [['textSmaller', -1], ['textBigger', 1]]) {
+  $(id).addEventListener('mousedown', e => e.preventDefault());
+  $(id).addEventListener('click', () => stepTextSize(dir));
 }
 
 function cancelText() {
@@ -982,10 +1048,9 @@ function setWidth(i) {
   widthIdx = i;
   document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.width) === i)));
   const el = selected();
-  if (el) {
+  if (el && el.type !== 'text' && el.lw !== WIDTHS[i]) {
     checkpoint();
-    if (el.type === 'text') el.size = TEXT_SIZES[i];
-    else el.lw = WIDTHS[i];
+    el.lw = WIDTHS[i];
     changed();
   }
 }
@@ -1027,6 +1092,17 @@ function paintColors() {
   $('bgCustom').value = board.bg;
   $('inkSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === shown)));
   $('bgSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === board.bg)));
+  // El tamaño mostrado es el del texto que se escribe o el seleccionado; si no, el de los textos nuevos.
+  const size = editing ? editing.size : el && el.type === 'text' ? el.size : textSize;
+  const box = $('textSize');
+  if (![...box.options].some(o => Number(o.value) === size)) {
+    const opt = new Option(`${size} px`, String(size));
+    const after = [...box.options].find(o => Number(o.value) > size);
+    box.add(opt, after || null);
+  }
+  box.value = String(size);
+  $('textSmaller').disabled = size <= TEXT_SIZES[0];
+  $('textBigger').disabled = size >= TEXT_SIZES[TEXT_SIZES.length - 1];
 }
 
 function buildSwatches(box, colors, onPick) {
@@ -1076,7 +1152,14 @@ document.addEventListener('pointerdown', e => {
 const SHORTCUTS = { v: 'select', p: 'pen', r: 'rect', c: 'square', t: 'text', e: 'erase' };
 
 window.addEventListener('keydown', e => {
-  if (e.target.closest && e.target.closest('input, textarea, dialog')) return;
+  // Ctrl + y Ctrl − cambian el tamaño del texto mientras se escribe o con un texto seleccionado
+  // (en vez de acercar la página).
+  const sel = selected();
+  if ((e.ctrlKey || e.metaKey) && (editing || tool === 'text' || (sel && sel.type === 'text'))) {
+    if (['+', '='].includes(e.key) || ['NumpadAdd', 'Equal'].includes(e.code)) { e.preventDefault(); stepTextSize(1); return; }
+    if (e.key === '-' || ['NumpadSubtract', 'Minus'].includes(e.code)) { e.preventDefault(); stepTextSize(-1); return; }
+  }
+  if (e.target.closest && e.target.closest('input, textarea, select, dialog')) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (mod && (e.code === 'KeyZ' || key === 'z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
@@ -1481,6 +1564,7 @@ window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
   if (!CURSORS[tool]) tool = 'pen';
   setTool(tool);
   setWidth(1);
+  try { textSize = Number(localStorage.getItem('pizarra.textSize')) || 32; } catch (e) { textSize = 32; }
   try {
     db = await openDb();
     let last = null;
