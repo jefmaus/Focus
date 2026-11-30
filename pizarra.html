@@ -309,7 +309,7 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <button class="name" id="nameBtn" title="Cambiar el nombre de la pizarra"><span id="nameText">Pizarra</span></button>
 
   <div class="group" role="group" aria-label="Herramientas">
-    <button class="tb" data-tool="select" title="Seleccionar y mover (V)"><svg viewBox="0 0 24 24"><path d="M5 3l13 7.5-5.500 1.500L10 18z"/><path d="M13 12l5 6"/></svg></button>
+    <button class="tb" data-tool="select" title="Seleccionar y mover (V). Arrastra en un espacio vacío para elegir varios. Ctrl+G agrupa, Ctrl+Mayús+G desagrupa"><svg viewBox="0 0 24 24"><path d="M5 3l13 7.5-5.500 1.500L10 18z"/><path d="M13 12l5 6"/></svg></button>
     <button class="tb" data-tool="pen" title="Lápiz (P)"><svg viewBox="0 0 24 24"><path d="M4 20l1.200-4.200L16 5l3 3L8.200 18.800z"/><path d="M14 7l3 3"/></svg></button>
     <button class="tb" data-tool="rect" title="Rectángulo (R). Con Mayús queda cuadrado. Doble clic en su borde para redondear las esquinas"><svg viewBox="0 0 24 24"><rect x="3" y="6.500" width="18" height="11" rx="1"/></svg></button>
     <button class="tb" data-tool="ellipse" title="Óvalo (O). Con Mayús queda círculo"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="6"/></svg></button>
@@ -464,6 +464,7 @@ function contrast(a, b) {
              porcentaje, como en Fireworks. 100 = la mitad del lado menor (los extremos quedan en medio círculo).
    - ellipse: { x, y, w, h } (la caja que contiene el óvalo o el círculo).
    - text:   { x, y, text, size }.
+   - group:  { items: [elementos] } que se mueven, copian y borran juntos.
    La forma la da el arrastre; con Mayús los lados quedan iguales (cuadrado o círculo). */
 
 const SHAPES = { rect: 'rect', ellipse: 'ellipse' };
@@ -483,7 +484,8 @@ let textSize = 32;
 let textAlign = 'left';
 let undoStack = [];
 let redoStack = [];
-let selectedId = null;
+let selectedId = null; // un único elemento seleccionado
+let multiIds = [];     // varios seleccionados a la vez (selectedId queda vacío)
 let draft = null;     // elemento que se está dibujando
 let gesture = null;   // arrastre en curso
 let editing = null;   // texto que se está escribiendo
@@ -601,6 +603,8 @@ function drawElement(c, el) {
     shapePath(c, el);
     c.stroke();
     c.restore();
+  } else if (el.type === 'group') {
+    for (const it of el.items) drawElement(c, it);
   } else if (el.type === 'text') {
     c.fillStyle = el.color;
     c.font = fontOf(el.size);
@@ -658,6 +662,7 @@ function insideShape(el, px, py, inset = 0) {
 }
 
 function bounds(el) {
+  if (el.type === 'group') return allBounds(el.items);
   if (el.type === 'stroke') {
     let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity; let f = 0;
     for (let i = 0; i < el.pts.length; i += 3) {
@@ -754,7 +759,34 @@ function paint() {
     drawElement(g, el);
   }
   if (draft) drawElement(g, draft);
-  const sel = selectedId && board.elements.find(el => el.id === selectedId);
+  const many = multiIds.length ? selection() : [];
+  if (many.length) {
+    // Varios seleccionados: el recuadro punteado de cada uno.
+    g.save();
+    g.strokeStyle = luminance(board.bg) > 0.4 ? '#1a73e8' : '#5aa9ff';
+    g.lineWidth = 1.5;
+    g.setLineDash([6, 4]);
+    for (const el of many) {
+      g.beginPath();
+      selCorners(el).forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
+      g.closePath();
+      g.stroke();
+    }
+    g.restore();
+  }
+  if (gesture && gesture.type === 'marquee') {
+    g.save();
+    g.strokeStyle = luminance(board.bg) > 0.4 ? '#1a73e8' : '#5aa9ff';
+    g.fillStyle = luminance(board.bg) > 0.4 ? 'rgba(26, 115, 232, .08)' : 'rgba(90, 169, 255, .12)';
+    g.lineWidth = 1;
+    g.setLineDash([4, 3]);
+    const x = Math.min(gesture.sx, gesture.x);
+    const y = Math.min(gesture.sy, gesture.y);
+    g.fillRect(x, y, Math.abs(gesture.x - gesture.sx), Math.abs(gesture.y - gesture.sy));
+    g.strokeRect(x, y, Math.abs(gesture.x - gesture.sx), Math.abs(gesture.y - gesture.sy));
+    g.restore();
+  }
+  const sel = selected();
   if (sel) {
     const pts = selCorners(sel);
     g.save();
@@ -812,7 +844,7 @@ function restore(s) {
   const d = JSON.parse(s);
   board.bg = d.bg;
   board.elements = d.elements;
-  selectedId = null;
+  clearSel();
   paintColors();
   changed();
 }
@@ -865,6 +897,7 @@ function hitInk(el, x, y, tol) {
   const b = bounds(el);
   if (x < b.x0 - tol || x > b.x1 + tol || y < b.y0 - tol || y > b.y1 + tol) return false;
   if (el.type === 'text') return true;
+  if (el.type === 'group') return el.items.some(it => hitInk(it, x, y, tol));
   if (isBox(el)) {
     // Sobre el borde: fuera del contorno interior y dentro del exterior.
     const m = el.lw / 2 + tol;
@@ -883,13 +916,25 @@ function pick(x, y, tol = 6) {
   const els = board.elements;
   for (let i = els.length - 1; i >= 0; i--) if (hitInk(els[i], x, y, tol)) return els[i];
   for (let i = els.length - 1; i >= 0; i--) {
-    if (isBox(els[i]) && insideShape(els[i], x, y)) return els[i];
+    if (insideAny(els[i], x, y)) return els[i];
   }
   return null;
 }
 
+function insideAny(el, x, y) {
+  if (el.type === 'group') return el.items.some(it => insideAny(it, x, y));
+  return isBox(el) && insideShape(el, x, y);
+}
+
+// Recorre los elementos de verdad (trazos, formas y textos), también los que están en grupos.
+function forEachLeaf(els, fn) {
+  for (const el of els) if (el.type === 'group') forEachLeaf(el.items, fn); else fn(el);
+}
+
 function moveElement(el, dx, dy) {
-  if (el.type === 'stroke') {
+  if (el.type === 'group') {
+    for (const it of el.items) moveElement(it, dx, dy);
+  } else if (el.type === 'stroke') {
     for (let i = 0; i < el.pts.length; i += 3) { el.pts[i] += dx; el.pts[i + 1] += dy; }
   } else {
     el.x += dx;
@@ -899,40 +944,105 @@ function moveElement(el, dx, dy) {
 
 const selected = () => (selectedId ? board.elements.find(el => el.id === selectedId) : null);
 
-function deleteSelected() {
+// Todo lo seleccionado, en el orden en que se dibuja.
+function selection() {
+  if (multiIds.length) return board.elements.filter(el => multiIds.includes(el.id));
   const el = selected();
-  if (!el) return;
-  checkpoint();
-  board.elements = board.elements.filter(e => e !== el);
+  return el ? [el] : [];
+}
+
+const isSelected = el => el.id === selectedId || multiIds.includes(el.id);
+
+function clearSel() {
   selectedId = null;
+  multiIds = [];
+}
+
+function selectOne(el) {
+  selectedId = el.id;
+  multiIds = [];
+}
+
+function setSelection(ids) {
+  clearSel();
+  if (ids.length === 1) selectedId = ids[0];
+  else if (ids.length > 1) multiIds = ids.slice();
+}
+
+function deleteSelected() {
+  const els = selection();
+  if (!els.length) return;
+  checkpoint();
+  board.elements = board.elements.filter(e => !els.includes(e));
+  clearSel();
   changed();
 }
 
-/* Copiar y pegar: Ctrl+C guarda una copia del elemento seleccionado y cada Ctrl+V pone una nueva,
+/* Copiar y pegar: Ctrl+C guarda una copia de lo seleccionado y cada Ctrl+V pone una nueva,
    corrida un poco respecto de la anterior para que no quede encima. La copia sirve también para
    pegar en otra pizarra. */
 const PASTE_STEP = 20; // px
-let clip = null; // { json, n }: el elemento copiado y cuántas veces se pegó
+let clip = null; // { json, n }: los elementos copiados y cuántas veces se pegaron
 
 function copySelected() {
-  const el = selected();
-  if (!el) return false;
-  clip = { json: JSON.stringify(el), n: 0 };
-  toast('Copiado. Ctrl+V lo pega.');
+  const els = selection();
+  if (!els.length) return false;
+  clip = { json: JSON.stringify(els), n: 0 };
+  toast(els.length > 1 ? `${els.length} elementos copiados. Ctrl+V los pega.` : 'Copiado. Ctrl+V lo pega.');
   return true;
+}
+
+function renewIds(el) {
+  el.id = uid();
+  if (el.type === 'group') el.items.forEach(renewIds);
 }
 
 function paste() {
   if (!clip) return false;
   clip.n += 1;
-  const el = JSON.parse(clip.json);
-  el.id = uid();
-  moveElement(el, PASTE_STEP * clip.n, PASTE_STEP * clip.n);
+  const els = JSON.parse(clip.json);
+  for (const el of els) {
+    renewIds(el);
+    moveElement(el, PASTE_STEP * clip.n, PASTE_STEP * clip.n);
+  }
   checkpoint();
-  board.elements.push(el);
+  board.elements.push(...els);
   // La copia queda seleccionada con «Seleccionar» activo: lista para llevarla a su sitio.
   if (tool !== 'select') setTool('select');
-  selectedId = el.id;
+  setSelection(els.map(el => el.id));
+  paintColors();
+  changed();
+  return true;
+}
+
+/* Agrupar (Ctrl+G) junta lo seleccionado en un solo elemento, en el lugar del que estaba más
+   arriba. Desagrupar (Ctrl+Mayús+G) devuelve sus partes a ese mismo lugar, seleccionadas. */
+function groupSelected() {
+  const els = selection();
+  if (els.length < 2) return false;
+  checkpoint();
+  const group = { id: uid(), type: 'group', items: els };
+  const last = els[els.length - 1];
+  board.elements = board.elements.flatMap(el => (el === last ? [group] : els.includes(el) ? [] : [el]));
+  selectOne(group);
+  paintColors();
+  changed();
+  toast('Agrupado. Ctrl+Mayús+G lo desagrupa.');
+  return true;
+}
+
+function ungroupSelected() {
+  const els = selection();
+  if (!els.some(el => el.type === 'group')) return false;
+  checkpoint();
+  const ids = [];
+  board.elements = board.elements.flatMap(el => {
+    if (!els.includes(el)) return [el];
+    const parts = el.type === 'group' ? el.items : [el];
+    ids.push(...parts.map(it => it.id));
+    return parts;
+  });
+  setSelection(ids);
   paintColors();
   changed();
   return true;
@@ -946,7 +1056,7 @@ function startEdit(el, p) {
   editing = el
     ? { id: el.id, x: el.x, y: el.y, size: el.size, color: el.color, align: el.align || 'left' }
     : { id: null, x: p.x, y: p.y - textSize * LINE_H / 2, size: textSize, color: ink, align: textAlign };
-  selectedId = null;
+  clearSel();
   editor.value = el ? el.text : '';
   editor.style.lineHeight = String(LINE_H);
   editor.style.color = editing.color;
@@ -993,7 +1103,7 @@ function commitText() {
     if (el && !text.trim()) {
       checkpoint();
       board.elements = board.elements.filter(e => e !== el);
-      if (selectedId === el.id) selectedId = null;
+      if (selectedId === el.id) clearSel();
       changed();
       return;
     }
@@ -1021,7 +1131,7 @@ function commitText() {
 
 // El texto recién escrito queda seleccionado: así se le puede cambiar el tamaño o el color enseguida.
 function textJustWritten(el) {
-  selectedId = el.id;
+  selectOne(el);
   paintColors();
 }
 
@@ -1153,8 +1263,19 @@ canvas.addEventListener('pointerdown', e => {
       return;
     }
     const el = pick(p.x, p.y);
-    selectedId = el ? el.id : null;
-    if (el) gesture = { type: 'move', id: el.id, lx: p.x, ly: p.y, moved: false };
+    if (el && e.shiftKey) {
+      // Mayús + clic suma o quita un elemento de la selección.
+      const ids = selection().map(x => x.id);
+      setSelection(isSelected(el) ? ids.filter(id => id !== el.id) : [...ids, el.id]);
+    } else if (el) {
+      // Arrastrar algo ya seleccionado mueve toda la selección.
+      if (!isSelected(el)) selectOne(el);
+      gesture = { type: 'move', ids: selection().map(x => x.id), lx: p.x, ly: p.y, moved: false };
+    } else {
+      // En un espacio vacío se arrastra un recuadro que selecciona todo lo que toque.
+      if (!e.shiftKey) clearSel();
+      gesture = { type: 'marquee', sx: p.x, sy: p.y, x: p.x, y: p.y, base: selection().map(x => x.id) };
+    }
     paintColors();
     render();
   }
@@ -1199,13 +1320,13 @@ canvas.addEventListener('pointermove', e => {
   } else if (gesture.type === 'erase') {
     eraseAt(p);
   } else if (gesture.type === 'move') {
-    const el = board.elements.find(x => x.id === gesture.id);
-    if (!el) return;
+    const els = board.elements.filter(x => gesture.ids.includes(x.id));
+    if (!els.length) return;
     const dx = p.x - gesture.lx;
     const dy = p.y - gesture.ly;
     if (!dx && !dy) return;
     if (!gesture.moved) { checkpoint(); gesture.moved = true; }
-    moveElement(el, dx, dy);
+    for (const el of els) moveElement(el, dx, dy);
     gesture.lx = p.x;
     gesture.ly = p.y;
     render();
@@ -1221,6 +1342,12 @@ canvas.addEventListener('pointermove', e => {
     render();
   } else if (gesture.type === 'resize') {
     resizeTo(gesture, p, e.shiftKey);
+  } else if (gesture.type === 'marquee') {
+    gesture.x = p.x;
+    gesture.y = p.y;
+    setSelection([...gesture.base, ...inMarquee(gesture).filter(id => !gesture.base.includes(id))]);
+    paintColors();
+    render();
   }
 });
 
@@ -1307,10 +1434,24 @@ function resizeTo(gs, p, keepRatio) {
   render();
 }
 
+// Elementos que toca el recuadro de selección.
+function inMarquee(m) {
+  const x0 = Math.min(m.sx, m.x);
+  const x1 = Math.max(m.sx, m.x);
+  const y0 = Math.min(m.sy, m.y);
+  const y1 = Math.max(m.sy, m.y);
+  if (x1 - x0 < 3 && y1 - y0 < 3) return [];
+  return board.elements.filter(el => {
+    const b = bounds(el);
+    return b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1;
+  }).map(el => el.id);
+}
+
 function endGesture() {
   if (!gesture) return;
   const gs = gesture;
   gesture = null;
+  if (gs.type === 'marquee') { render(); return; }
   if (gs.type === 'pan') { paintCursor(); return; }
   if (gs.type === 'text') {
     const hit = pick(gs.p.x, gs.p.y, 2);
@@ -1362,7 +1503,7 @@ let radiusEdit = null; // { id, saved }: el rectángulo y si ya hay instantánea
 
 function openRadius(el) {
   closePops();
-  selectedId = el.id;
+  selectOne(el);
   radiusEdit = { id: el.id, saved: false };
   radiusInput.value = String(el.radius || 0);
   radiusPop.hidden = false;
@@ -1405,7 +1546,7 @@ function eraseAt(p) {
   for (let i = els.length - 1; i >= 0; i--) {
     if (!hitInk(els[i], p.x, p.y, 8)) continue;
     if (!gesture.done) { checkpoint(); gesture.done = true; }
-    if (selectedId === els[i].id) selectedId = null;
+    if (selectedId === els[i].id) clearSel();
     els.splice(i, 1);
     changed();
     return;
@@ -1426,7 +1567,7 @@ function paintCursor() {
 function setTool(t) {
   if (editing) commitText();
   tool = t;
-  if (t !== 'select') selectedId = null;
+  if (t !== 'select') clearSel();
   document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
   try { localStorage.setItem('pizarra.tool', t); } catch (e) { /* sin preferencia guardada */ }
   paintCursor();
@@ -1436,10 +1577,11 @@ function setTool(t) {
 function setWidth(i) {
   widthIdx = i;
   document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.width) === i)));
-  const el = selected();
-  if (el && el.type !== 'text' && el.lw !== WIDTHS[i]) {
+  const leaves = [];
+  forEachLeaf(selection(), el => { if (el.type !== 'text' && el.lw !== WIDTHS[i]) leaves.push(el); });
+  if (leaves.length) {
     checkpoint();
-    el.lw = WIDTHS[i];
+    for (const el of leaves) el.lw = WIDTHS[i];
     changed();
   }
 }
@@ -1449,11 +1591,12 @@ let pickerSession = { ink: false, bg: false };
 
 function setInk(c, fromPicker) {
   ink = c;
-  const el = selected();
-  if (el && el.color !== c) {
+  const leaves = [];
+  forEachLeaf(selection(), el => { if (el.color !== c) leaves.push(el); });
+  if (leaves.length) {
     if (!fromPicker || !pickerSession.ink) checkpoint();
     if (fromPicker) pickerSession.ink = true;
-    el.color = c;
+    for (const el of leaves) el.color = c;
     changed();
   }
   paintColors();
@@ -1467,14 +1610,14 @@ function setBg(c, fromPicker) {
   // Lo que quedaría invisible sobre el fondo nuevo (la tinta y lo ya dibujado) pasa a blanco o negro.
   const visible = contrast('#ffffff', c) >= contrast('#000000', c) ? '#ffffff' : '#000000';
   if (contrast(ink, c) < 1.6) ink = visible;
-  for (const el of board.elements) if (contrast(el.color, c) < 1.6) el.color = visible;
+  forEachLeaf(board.elements, el => { if (contrast(el.color, c) < 1.6) el.color = visible; });
   paintColors();
   changed();
 }
 
 function paintColors() {
   const el = selected();
-  const shown = el ? el.color : ink;
+  const shown = (el && el.color) || ink;
   $('inkChip').style.background = shown;
   $('bgChip').style.background = board.bg;
   $('inkCustom').value = shown;
@@ -1524,7 +1667,7 @@ function closePops() {
   // que se elijan después son para lo próximo que se dibuje, no para él.
   if (openPop === radiusPop) {
     radiusEdit = null;
-    if (tool !== 'select') { selectedId = null; paintColors(); render(); }
+    if (tool !== 'select') { clearSel(); paintColors(); render(); }
   }
   openPop = null;
 }
@@ -1564,16 +1707,17 @@ window.addEventListener('keydown', e => {
   if (mod && (e.code === 'KeyS' || key === 's')) { e.preventDefault(); openSave(); return; }
   if (mod && !e.shiftKey && (e.code === 'KeyC' || key === 'c')) { if (copySelected()) e.preventDefault(); return; }
   if (mod && !e.shiftKey && (e.code === 'KeyV' || key === 'v')) { if (paste()) e.preventDefault(); return; }
+  if (mod && (e.code === 'KeyG' || key === 'g')) { e.preventDefault(); if (e.shiftKey) ungroupSelected(); else groupSelected(); return; }
   if (mod || e.altKey) return;
   if (key === ' ') {
     e.preventDefault();
     if (!spaceDown) { spaceDown = true; paintCursor(); }
   } else if (key === 'delete' || key === 'backspace') {
-    if (selectedId) { e.preventDefault(); deleteSelected(); }
+    if (selection().length) { e.preventDefault(); deleteSelected(); }
   } else if (key === 'escape') {
     closePops();
     if (!$('drawer').hidden) closeDrawer();
-    selectedId = null;
+    clearSel();
     paintColors();
     render();
   } else if (SHORTCUTS[key]) {
@@ -1591,7 +1735,7 @@ $('clearBtn').addEventListener('click', () => {
   if (!board.elements.length) return;
   checkpoint();
   board.elements = [];
-  selectedId = null;
+  clearSel();
   changed();
   toast('Pizarra limpia. Ctrl+Z la recupera.');
 });
@@ -1802,7 +1946,7 @@ function useBoard(b) {
   board = b;
   view.x = 0;
   view.y = 0;
-  selectedId = null;
+  clearSel();
   draft = null;
   gesture = null;
   if (editing) cancelText();
