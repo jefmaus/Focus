@@ -199,6 +199,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .radius input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
 .radius small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.alpha-val { min-width: 38px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.alpha-pop { display: grid; grid-template-columns: 180px 64px; align-items: center; gap: 6px 10px; }
+.alpha-pop h3 { grid-column: 1 / -1; margin: 0; }
+.alpha-pop input[type="range"] { width: 100%; accent-color: var(--accent); }
+.alpha-pop input[type="number"] {
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.alpha-pop small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
 
 /* ---------- Lienzo ---------- */
 #stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
@@ -327,7 +341,7 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <button class="name" id="nameBtn" title="Cambiar el nombre de la pizarra"><span id="nameText">Pizarra</span></button>
 
   <div class="group" role="group" aria-label="Herramientas">
-    <button class="tb" data-tool="select" title="Seleccionar y mover (V). Arrastra en un espacio vacío para elegir varios. Ctrl+G agrupa, Ctrl+Mayús+G desagrupa. Ctrl+↑ / Ctrl+↓ suben o bajan un nivel; con Mayús, al frente o al fondo"><svg viewBox="0 0 24 24"><path d="M5 3l13 7.5-5.500 1.500L10 18z"/><path d="M13 12l5 6"/></svg></button>
+    <button class="tb" data-tool="select" title="Seleccionar y mover (V). Arrastra en un espacio vacío para elegir varios. Ctrl+G agrupa, Ctrl+Mayús+G desagrupa. Ctrl+↑ / Ctrl+↓ suben o bajan un nivel; con Mayús, al frente o al fondo. Las flechas lo mueven 1 px (con Mayús, 10 px)"><svg viewBox="0 0 24 24"><path d="M5 3l13 7.5-5.500 1.500L10 18z"/><path d="M13 12l5 6"/></svg></button>
     <button class="tb" data-tool="pen" title="Lápiz (P)"><svg viewBox="0 0 24 24"><path d="M4 20l1.200-4.200L16 5l3 3L8.200 18.800z"/><path d="M14 7l3 3"/></svg></button>
     <button class="tb" data-tool="rect" title="Rectángulo (R). Con Mayús queda cuadrado. Doble clic en su borde para redondear las esquinas"><svg viewBox="0 0 24 24"><rect x="3" y="6.500" width="18" height="11" rx="1"/></svg></button>
     <button class="tb" data-tool="ellipse" title="Óvalo (O). Con Mayús queda círculo"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="6"/></svg></button>
@@ -356,6 +370,7 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <div class="group" role="group" aria-label="Colores">
     <button class="tb" data-pop="inkPop" title="Color del trazo, del borde de las formas y del texto"><i class="chip" id="inkChip"></i><span class="label">Trazo</span></button>
     <button class="tb" data-pop="fillPop" title="Color de relleno de los rectángulos y óvalos"><i class="chip square" id="fillChip"></i><span class="label">Relleno</span></button>
+    <button class="tb" data-pop="alphaPop" title="Opacidad: 100 % se ve entero, menos lo vuelve transparente"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 010 16z" fill="currentColor" stroke="none"/></svg><span class="alpha-val" id="alphaText">100 %</span></button>
     <button class="tb" data-pop="bgPop" title="Color de fondo de la pizarra"><i class="chip square" id="bgChip"></i><span class="label">Fondo</span></button>
   </div>
 
@@ -392,6 +407,12 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <button class="nofill" id="noFill"><i></i> Sin relleno</button>
   <div class="swatches" id="fillSwatches"></div>
   <label class="custom"><input type="color" id="fillCustom"> Otro color…</label>
+</div>
+<div class="pop alpha-pop" id="alphaPop" hidden>
+  <h3>Opacidad</h3>
+  <input type="range" id="alphaRange" min="0" max="100" step="1" aria-label="Opacidad">
+  <input type="number" id="alphaInput" min="0" max="100" step="1" inputmode="numeric" aria-label="Opacidad en por ciento">
+  <small>% · 100 entero, 0 invisible</small>
 </div>
 <div class="pop" id="bgPop" hidden>
   <h3>Fondo</h3>
@@ -491,6 +512,7 @@ function contrast(a, b) {
    - ellipse: { x, y, w, h } (la caja que contiene el óvalo o el círculo).
    - text:   { x, y, text, size }.
    - group:  { items: [elementos] } que se mueven, copian y borran juntos.
+   - Cualquiera puede llevar alpha (0 a 100, la opacidad en %); sin él se ve entero.
    La forma la da el arrastre; con Mayús los lados quedan iguales (cuadrado o círculo). */
 
 const SHAPES = { rect: 'rect', ellipse: 'ellipse' };
@@ -506,6 +528,7 @@ let board = newBoard();
 let tool = 'pen';
 let ink = DEFAULT_INK;
 let fill = null;      // relleno de las formas nuevas; null = sin relleno
+let alpha = 100;      // opacidad de lo que se dibuje o escriba, en %
 let widthIdx = 1;
 let textSize = 32;
 let textAlign = 'left';
@@ -612,7 +635,40 @@ function textWidth(el) {
   return Math.max(...textLines(el).map(l => measurer.measureText(l).width), el.size * 0.3);
 }
 
+/* Opacidad: el elemento se pinta entero en un lienzo aparte y se pega con transparencia. Así las
+   partes que se solapan (los tramos del trazo, el borde sobre el relleno, las piezas de un grupo) no
+   se ven más oscuras que el resto. */
+// Un lienzo por nivel: un grupo transparente puede tener dentro piezas también transparentes.
+const layers = [];
+let layerDepth = 0;
+
 function drawElement(c, el) {
+  const a = el.alpha ?? 100;
+  if (a >= 100) { drawBody(c, el); return; }
+  if (a <= 0) return;
+  const b = bounds(el);
+  const t = c.getTransform();
+  const sx = Math.hypot(t.a, t.b);
+  const sy = Math.hypot(t.c, t.d);
+  const m = 2; // margen en píxeles del lienzo
+  const w = Math.ceil((b.x1 - b.x0) * sx) + m * 2;
+  const h = Math.ceil((b.y1 - b.y0) * sy) + m * 2;
+  if (w <= 0 || h <= 0 || w * h > 4e7) { drawBody(c, el); return; }
+  if (!layers[layerDepth]) layers[layerDepth] = document.createElement('canvas');
+  const layer = layers[layerDepth];
+  layer.width = w;
+  layer.height = h;
+  const lg = layer.getContext('2d');
+  lg.setTransform(sx, 0, 0, sy, m - b.x0 * sx, m - b.y0 * sy);
+  layerDepth++;
+  try { drawBody(lg, el); } finally { layerDepth--; }
+  c.save();
+  c.globalAlpha *= a / 100;
+  c.drawImage(layer, b.x0 - m / sx, b.y0 - m / sy, w / sx, h / sy);
+  c.restore();
+}
+
+function drawBody(c, el) {
   if (el.type === 'stroke') {
     drawStroke(c, el.live ? smoothStroke(el.pts) : el.pts, el.lw, el.color);
   } else if (isBox(el)) {
@@ -1091,6 +1147,25 @@ function reorderSelected(dir, all) {
   return true;
 }
 
+/* Flechas: mueven lo seleccionado 1 px; con Mayús, 10 px. Una serie de toques seguidos sobre la
+   misma selección se deshace de una sola vez. */
+const NUDGE = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+const NUDGE_BIG = 10;
+let lastNudge = { time: 0, ids: '' };
+
+function nudgeSelected(key, big) {
+  const els = selection();
+  if (!els.length) return false;
+  const [dx, dy] = NUDGE[key].map(v => v * (big ? NUDGE_BIG : 1));
+  const ids = els.map(el => el.id).join();
+  const now = Date.now();
+  if (now - lastNudge.time > 800 || lastNudge.ids !== ids) checkpoint();
+  lastNudge = { time: now, ids };
+  for (const el of els) moveElement(el, dx, dy);
+  changed();
+  return true;
+}
+
 function ungroupSelected() {
   const els = selection();
   if (!els.some(el => el.type === 'group')) return false;
@@ -1114,13 +1189,14 @@ const editor = $('textEditor');
 
 function startEdit(el, p) {
   editing = el
-    ? { id: el.id, x: el.x, y: el.y, size: el.size, color: el.color, align: el.align || 'left' }
-    : { id: null, x: p.x, y: p.y - textSize * LINE_H / 2, size: textSize, color: ink, align: textAlign };
+    ? { id: el.id, x: el.x, y: el.y, size: el.size, color: el.color, align: el.align || 'left', alpha: el.alpha ?? 100 }
+    : { id: null, x: p.x, y: p.y - textSize * LINE_H / 2, size: textSize, color: ink, align: textAlign, alpha };
   clearSel();
   editor.value = el ? el.text : '';
   editor.style.lineHeight = String(LINE_H);
   editor.style.color = editing.color;
   editor.style.caretColor = editing.color;
+  editor.style.opacity = String(editing.alpha / 100);
   placeEditor();
   editor.hidden = false;
   sizeEditor();
@@ -1181,6 +1257,7 @@ function commitText() {
   } else if (text.trim()) {
     checkpoint();
     const el = { id: uid(), type: 'text', x: ed.x, y: ed.y, size: ed.size, color: ed.color, align: ed.align, text };
+    if (ed.alpha < 100) el.alpha = ed.alpha;
     board.elements.push(el);
     textJustWritten(el);
     changed();
@@ -1297,10 +1374,12 @@ canvas.addEventListener('pointerdown', e => {
 
   if (tool === 'pen') {
     draft = { id: uid(), type: 'stroke', color: ink, lw: WIDTHS[widthIdx], pts: [p.x, p.y, force(e)], live: true };
+    if (alpha < 100) draft.alpha = alpha;
     gesture = { type: 'pen' };
   } else if (SHAPES[tool]) {
     draft = { id: uid(), type: SHAPES[tool], color: ink, lw: WIDTHS[widthIdx], x: p.x, y: p.y, w: 0, h: 0 };
     if (fill) draft.fill = fill;
+    if (alpha < 100) draft.alpha = alpha;
     gesture = { type: 'shape', sx: p.x, sy: p.y };
   } else if (tool === 'text') {
     // Se abre al soltar: si se abriera al presionar, el clic le quitaría el foco enseguida.
@@ -1648,7 +1727,22 @@ function setWidth(i) {
 }
 
 // El selector de color avisa en cada movimiento; una sola instantánea por apertura de la paleta.
-let pickerSession = { ink: false, bg: false, fill: false };
+let pickerSession = { ink: false, bg: false, fill: false, alpha: false };
+
+// La opacidad vale para lo que se dibuje después y para lo seleccionado. Un grupo la toma entero.
+function setAlpha(v) {
+  if (!Number.isFinite(v)) return;
+  const a = Math.max(0, Math.min(100, Math.round(v)));
+  alpha = a;
+  const els = selection().filter(el => (el.alpha ?? 100) !== a);
+  if (els.length) {
+    if (!pickerSession.alpha) checkpoint();
+    pickerSession.alpha = true;
+    for (const el of els) if (a < 100) el.alpha = a; else delete el.alpha;
+    changed();
+  }
+  paintColors();
+}
 
 function setInk(c, fromPicker) {
   ink = c;
@@ -1700,6 +1794,12 @@ function paintColors() {
   $('bgCustom').value = board.bg;
   $('inkSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === shown)));
   $('bgSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === board.bg)));
+  // La opacidad mostrada es la de lo seleccionado (la del primero, si son varios) o la de lo nuevo.
+  const first = selection()[0];
+  const shownAlpha = editing ? editing.alpha : first ? first.alpha ?? 100 : alpha;
+  $('alphaText').textContent = `${shownAlpha} %`;
+  $('alphaRange').value = String(shownAlpha);
+  if (document.activeElement !== $('alphaInput')) $('alphaInput').value = String(shownAlpha);
   // Con una forma seleccionada se muestra su relleno; si no, el de las formas nuevas.
   const shownFill = el && isBox(el) ? el.fill || null : fill;
   $('fillChip').classList.toggle('none', !shownFill);
@@ -1737,6 +1837,10 @@ buildSwatches($('inkSwatches'), INK_SWATCHES, c => setInk(c));
 buildSwatches($('bgSwatches'), BG_SWATCHES, c => setBg(c));
 buildSwatches($('fillSwatches'), INK_SWATCHES, c => setFill(c));
 $('noFill').addEventListener('click', () => setFill(null));
+$('alphaRange').addEventListener('input', e => setAlpha(Number(e.target.value)));
+$('alphaInput').addEventListener('input', e => { if (e.target.value !== '') setAlpha(Number(e.target.value)); });
+$('alphaInput').addEventListener('change', paintColors); // corrige lo que esté fuera de rango
+$('alphaInput').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') closePops(); });
 $('fillCustom').addEventListener('input', e => setFill(e.target.value, true));
 $('inkCustom').addEventListener('input', e => setInk(e.target.value, true));
 $('bgCustom').addEventListener('input', e => setBg(e.target.value, true));
@@ -1761,7 +1865,7 @@ document.querySelectorAll('[data-pop]').forEach(btn => btn.addEventListener('cli
   const pop = $(btn.dataset.pop);
   if (openPop === pop) { closePops(); return; }
   closePops();
-  pickerSession = { ink: false, bg: false, fill: false };
+  pickerSession = { ink: false, bg: false, fill: false, alpha: false };
   pop.hidden = false;
   const r = btn.getBoundingClientRect();
   const left = Math.min(r.left, window.innerWidth - pop.offsetWidth - 8);
@@ -1799,6 +1903,10 @@ window.addEventListener('keydown', e => {
   }
   if (mod && (e.code === 'KeyG' || key === 'g')) { e.preventDefault(); if (e.shiftKey) ungroupSelected(); else groupSelected(); return; }
   if (mod || e.altKey) return;
+  if (NUDGE[e.key]) {
+    if (nudgeSelected(e.key, e.shiftKey)) e.preventDefault();
+    return;
+  }
   if (key === ' ') {
     e.preventDefault();
     if (!spaceDown) { spaceDown = true; paintCursor(); }
