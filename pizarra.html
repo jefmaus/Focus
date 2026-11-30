@@ -369,9 +369,10 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   </div>
 
   <div class="group" role="group" aria-label="Grosor">
-    <button class="tb" data-width="0" title="Fino"><i class="dot" style="width:4px;height:4px"></i></button>
-    <button class="tb" data-width="1" title="Medio"><i class="dot" style="width:8px;height:8px"></i></button>
-    <button class="tb" data-width="2" title="Grueso"><i class="dot" style="width:13px;height:13px"></i></button>
+    <button class="tb" data-width="2" title="Fino (2 px)"><i class="dot" style="width:4px;height:4px"></i></button>
+    <button class="tb" data-width="4" title="Medio (4 px)"><i class="dot" style="width:8px;height:8px"></i></button>
+    <button class="tb" data-width="8" title="Grueso (8 px)"><i class="dot" style="width:13px;height:13px"></i></button>
+    <button class="tb" data-pop="widthPop" title="Grosor exacto del trazo y del borde de las formas"><span class="alpha-val" id="widthText">4 px</span></button>
   </div>
 
   <div class="group" role="group" aria-label="Tamaño del texto">
@@ -427,6 +428,12 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <button class="nofill" id="noFill"><i></i> Sin relleno</button>
   <div class="swatches" id="fillSwatches"></div>
   <label class="custom"><input type="color" id="fillCustom"> Otro color…</label>
+</div>
+<div class="pop alpha-pop" id="widthPop" hidden>
+  <h3>Grosor del trazo</h3>
+  <input type="range" id="widthRange" min="1" max="50" step="1" aria-label="Grosor">
+  <input type="number" id="widthInput" min="1" max="50" step="1" inputmode="numeric" aria-label="Grosor en píxeles">
+  <small>px · de 1 a 50, para el lápiz y el borde de las formas</small>
 </div>
 <div class="pop alpha-pop" id="alphaPop" hidden>
   <h3>Opacidad</h3>
@@ -501,7 +508,9 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
 /* ---------- Constantes ---------- */
 
 const $ = id => document.getElementById(id);
-const WIDTHS = [2, 4, 8];          // grosor del lápiz y de las formas, en px
+const DEFAULT_WIDTH = 4;            // grosor del lápiz y del borde de las formas, en px
+const MIN_WIDTH = 1;
+const MAX_WIDTH = 50;
 const TEXT_SIZES = [12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160]; // px
 const LINE_H = 1.25;
 // En un texto, x es el punto de anclaje: su borde izquierdo, su centro o su borde derecho según la
@@ -584,7 +593,7 @@ let ink = DEFAULT_INK;
 let fill = null;      // relleno de las formas nuevas; null = sin relleno
 let border = true;    // las formas nuevas llevan borde; «Sin trazo» lo quita
 let alpha = 100;      // opacidad de lo que se dibuje o escriba, en %
-let widthIdx = 1;
+let lineW = DEFAULT_WIDTH;
 let textSize = 32;
 let textAlign = 'left';
 let undoStack = [];
@@ -1502,12 +1511,12 @@ canvas.addEventListener('pointerdown', e => {
   canvas.setPointerCapture(e.pointerId);
 
   if (tool === 'pen') {
-    draft = { id: uid(), type: 'stroke', color: ink, lw: WIDTHS[widthIdx], pts: [p.x, p.y, force(e)], live: true };
+    draft = { id: uid(), type: 'stroke', color: ink, lw: lineW, pts: [p.x, p.y, force(e)], live: true };
     if (alpha < 100) draft.alpha = alpha;
     gesture = { type: 'pen' };
   } else if (SHAPES[tool]) {
     const sh = SHAPES[tool];
-    draft = { id: uid(), type: sh.type, color: ink, lw: WIDTHS[widthIdx], x: p.x, y: p.y, w: 0, h: 0 };
+    draft = { id: uid(), type: sh.type, color: ink, lw: lineW, x: p.x, y: p.y, w: 0, h: 0 };
     if (sh.kind) draft.kind = sh.kind;
     if (sh.n) draft.n = sh.n;
     if (fill) draft.fill = fill;
@@ -1901,20 +1910,25 @@ function setTool(t) {
   render();
 }
 
-function setWidth(i) {
-  widthIdx = i;
-  document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.width) === i)));
+// El grosor vale para lo que se dibuje después y para los trazos y formas seleccionados.
+// Desde el control deslizante, una sola instantánea para deshacer por cada vez que se abre.
+function setWidth(px, fromPicker) {
+  if (!Number.isFinite(px)) return;
+  const w = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(px)));
+  lineW = w;
   const leaves = [];
-  forEachLeaf(selection(), el => { if (el.type !== 'text' && el.lw !== WIDTHS[i]) leaves.push(el); });
+  forEachLeaf(selection(), el => { if (el.type !== 'text' && el.lw !== w) leaves.push(el); });
   if (leaves.length) {
-    checkpoint();
-    for (const el of leaves) el.lw = WIDTHS[i];
+    if (!fromPicker || !pickerSession.width) checkpoint();
+    if (fromPicker) pickerSession.width = true;
+    for (const el of leaves) el.lw = w;
     changed();
   }
+  paintColors();
 }
 
 // El selector de color avisa en cada movimiento; una sola instantánea por apertura de la paleta.
-let pickerSession = { ink: false, bg: false, fill: false, alpha: false };
+let pickerSession = { ink: false, bg: false, fill: false, alpha: false, width: false };
 
 // La opacidad vale para lo que se dibuje después y para lo seleccionado. Un grupo la toma entero.
 function setAlpha(v) {
@@ -2007,6 +2021,14 @@ function paintColors() {
   // La opacidad mostrada es la de lo seleccionado (la del primero, si son varios) o la de lo nuevo.
   const first = selection()[0];
   const shownAlpha = editing ? editing.alpha : first ? first.alpha ?? 100 : alpha;
+  // El grosor mostrado es el del primer trazo o forma seleccionada, o el de lo nuevo.
+  let shownW = null;
+  forEachLeaf(selection(), x => { if (shownW === null && x.type !== 'text') shownW = x.lw; });
+  if (shownW === null) shownW = lineW;
+  $('widthText').textContent = `${shownW} px`;
+  $('widthRange').value = String(shownW);
+  if (document.activeElement !== $('widthInput')) $('widthInput').value = String(shownW);
+  document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.width) === shownW)));
   $('alphaText').textContent = `${shownAlpha} %`;
   $('alphaRange').value = String(shownAlpha);
   if (document.activeElement !== $('alphaInput')) $('alphaInput').value = String(shownAlpha);
@@ -2050,7 +2072,7 @@ $('noFill').addEventListener('click', () => setFill(null));
 $('noStroke').addEventListener('click', setNoStroke);
 $('alphaRange').addEventListener('input', e => setAlpha(Number(e.target.value)));
 $('alphaInput').addEventListener('input', e => { if (e.target.value !== '') setAlpha(Number(e.target.value)); });
-$('alphaInput').addEventListener('change', paintColors); // corrige lo que esté fuera de rango
+$('alphaInput').addEventListener('change', e => { e.target.value = String(alpha); }); // corrige lo que esté fuera de rango
 $('alphaInput').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') closePops(); });
 $('fillCustom').addEventListener('input', e => setFill(e.target.value, true));
 $('inkCustom').addEventListener('input', e => setInk(e.target.value, true));
@@ -2062,6 +2084,10 @@ document.querySelectorAll('[data-tool]').forEach(b => b.addEventListener('click'
 }));
 $('shapeBtn').addEventListener('click', () => { if (!SHAPES[tool]) setTool(lastShape); });
 document.querySelectorAll('[data-width]').forEach(b => b.addEventListener('click', () => setWidth(Number(b.dataset.width))));
+$('widthRange').addEventListener('input', e => setWidth(Number(e.target.value), true));
+$('widthInput').addEventListener('input', e => { if (e.target.value !== '') setWidth(Number(e.target.value), true); });
+$('widthInput').addEventListener('change', e => { e.target.value = String(lineW); }); // corrige lo que esté fuera de rango
+$('widthInput').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') closePops(); });
 
 /* ---------- Ventanas emergentes ---------- */
 
@@ -2080,7 +2106,7 @@ document.querySelectorAll('[data-pop]').forEach(btn => btn.addEventListener('cli
   const pop = $(btn.dataset.pop);
   if (openPop === pop) { closePops(); return; }
   closePops();
-  pickerSession = { ink: false, bg: false, fill: false, alpha: false };
+  pickerSession = { ink: false, bg: false, fill: false, alpha: false, width: false };
   pop.hidden = false;
   const r = btn.getBoundingClientRect();
   const left = Math.min(r.left, window.innerWidth - pop.offsetWidth - 8);
@@ -2371,7 +2397,7 @@ function useBoard(b) {
 }
 
 // «Nueva» deja todo como al abrir la Pizarra por primera vez: lápiz, trazo blanco, sin relleno,
-// con borde, opacidad 100 %, grosor medio y texto de 32 px alineado a la izquierda.
+// con borde, opacidad 100 %, grosor de 4 px y texto de 32 px alineado a la izquierda.
 function resetTools() {
   clearSel();
   ink = DEFAULT_INK;
@@ -2384,7 +2410,7 @@ function resetTools() {
   try {
     for (const k of ['pizarra.tool', 'pizarra.shape', 'pizarra.textSize', 'pizarra.textAlign']) localStorage.removeItem(k);
   } catch (e) { /* sin preferencias guardadas */ }
-  setWidth(1);
+  setWidth(DEFAULT_WIDTH);
   setTool('pen');
   paintColors();
 }
@@ -2548,7 +2574,7 @@ window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
   try { tool = localStorage.getItem('pizarra.tool') || 'pen'; } catch (e) { tool = 'pen'; }
   if (!CURSORS[tool]) tool = 'pen';
   setTool(tool);
-  setWidth(1);
+  setWidth(DEFAULT_WIDTH);
   try { textSize = Number(localStorage.getItem('pizarra.textSize')) || 32; } catch (e) { textSize = 32; }
   try { textAlign = localStorage.getItem('pizarra.textAlign') || 'left'; } catch (e) { textAlign = 'left'; }
   if (!(textAlign in ALIGN_SHIFT)) textAlign = 'left';
