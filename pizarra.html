@@ -168,6 +168,19 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .menu button:hover { background: var(--surface-2); }
 .menu small { color: var(--muted); }
+.radius { display: grid; grid-template-columns: auto 64px; align-items: center; gap: 6px 10px; }
+.radius label { font-weight: 600; font-size: 13px; }
+.radius input {
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.radius input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.radius small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
 
 /* ---------- Lienzo ---------- */
 #stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
@@ -298,8 +311,8 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <div class="group" role="group" aria-label="Herramientas">
     <button class="tb" data-tool="select" title="Seleccionar y mover (V)"><svg viewBox="0 0 24 24"><path d="M5 3l13 7.5-5.500 1.500L10 18z"/><path d="M13 12l5 6"/></svg></button>
     <button class="tb" data-tool="pen" title="Lápiz (P)"><svg viewBox="0 0 24 24"><path d="M4 20l1.200-4.200L16 5l3 3L8.200 18.800z"/><path d="M14 7l3 3"/></svg></button>
-    <button class="tb" data-tool="rect" title="Rectángulo (R). Con Mayús queda cuadrado"><svg viewBox="0 0 24 24"><rect x="3" y="6.500" width="18" height="11" rx="1"/></svg></button>
-    <button class="tb" data-tool="square" title="Cuadrado (C)"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button>
+    <button class="tb" data-tool="rect" title="Rectángulo (R). Con Mayús queda cuadrado. Doble clic en su borde para redondear las esquinas"><svg viewBox="0 0 24 24"><rect x="3" y="6.500" width="18" height="11" rx="1"/></svg></button>
+    <button class="tb" data-tool="ellipse" title="Óvalo (O). Con Mayús queda círculo"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="6"/></svg></button>
     <button class="tb" data-tool="text" title="Texto (T)"><svg viewBox="0 0 24 24"><path d="M5 7V4.500h14V7M12 4.500v15M9 19.500h6"/></svg></button>
     <button class="tb" data-tool="erase" title="Borrador: borra lo que toques (E)"><svg viewBox="0 0 24 24"><path d="M15.500 4.500l4 4L10 18H6l-2-2z"/><path d="M10.500 9.500l4 4M13 19.500h7"/></svg></button>
   </div>
@@ -359,6 +372,11 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <h3>Fondo</h3>
   <div class="swatches" id="bgSwatches"></div>
   <label class="custom"><input type="color" id="bgCustom"> Otro color…</label>
+</div>
+<div class="pop radius" id="radiusPop" hidden>
+  <label for="radiusInput">Redondeo de esquinas (%)</label>
+  <input type="number" id="radiusInput" min="0" max="100" step="1" inputmode="numeric">
+  <small>0 rectas · 100 extremos en medio círculo</small>
 </div>
 <div class="pop menu" id="exportPop" hidden>
   <button data-export="jpg"><b>JPG</b><small>Calidad 90 %. Archivo liviano para compartir.</small></button>
@@ -442,8 +460,15 @@ function contrast(a, b) {
    Una pizarra guarda sus elementos como vectores, así se pueden mover, deshacer y exportar a
    cualquier tamaño. Las coordenadas son píxeles de la pizarra; la vista puede desplazarse.
    - stroke: { pts: [x, y, f, …] } donde f multiplica el grosor (presión del lápiz).
-   - rect:   { x, y, w, h }.
-   - text:   { x, y, text, size }. */
+   - rect:   { x, y, w, h, radius? } con radius de 1 a 100: el redondeo de las cuatro esquinas en
+             porcentaje, como en Fireworks. 100 = la mitad del lado menor (los extremos quedan en medio círculo).
+   - ellipse: { x, y, w, h } (la caja que contiene el óvalo o el círculo).
+   - text:   { x, y, text, size }.
+   La forma la da el arrastre; con Mayús los lados quedan iguales (cuadrado o círculo). */
+
+const SHAPES = { rect: 'rect', ellipse: 'ellipse' };
+const MAX_RADIUS = 100;
+const isBox = el => el.type === 'rect' || el.type === 'ellipse';
 
 function newBoard() {
   const now = Date.now();
@@ -561,11 +586,21 @@ function textWidth(el) {
 function drawElement(c, el) {
   if (el.type === 'stroke') {
     drawStroke(c, el.live ? smoothStroke(el.pts) : el.pts, el.lw, el.color);
-  } else if (el.type === 'rect') {
+  } else if (isBox(el)) {
     c.strokeStyle = el.color;
     c.lineWidth = el.lw;
-    c.lineJoin = 'miter';
-    c.strokeRect(el.x, el.y, el.w, el.h);
+    c.lineJoin = el.radius ? 'round' : 'miter';
+    c.save();
+    if (el.rot) {
+      const o = center(el);
+      c.translate(o.x, o.y);
+      c.rotate(el.rot);
+      c.translate(-o.x, -o.y);
+    }
+    c.beginPath();
+    shapePath(c, el);
+    c.stroke();
+    c.restore();
   } else if (el.type === 'text') {
     c.fillStyle = el.color;
     c.font = fontOf(el.size);
@@ -573,6 +608,53 @@ function drawElement(c, el) {
     c.textAlign = el.align || 'left';
     textLines(el).forEach((line, i) => c.fillText(line, el.x, el.y + (i + 0.5) * el.size * LINE_H));
   }
+}
+
+function shapePath(c, el) {
+  const r = normRect(el);
+  if (el.type === 'ellipse') {
+    c.ellipse(r.x + r.w / 2, r.y + r.h / 2, r.w / 2, r.h / 2, 0, 0, Math.PI * 2);
+    return;
+  }
+  // El porcentaje es del radio máximo: la mitad del lado menor. Así 100 da extremos redondos a cualquier tamaño.
+  const k = (el.radius || 0) / 100 * Math.min(r.w, r.h) / 2;
+  if (!k) { c.rect(r.x, r.y, r.w, r.h); return; }
+  c.moveTo(r.x + k, r.y);
+  c.arcTo(r.x + r.w, r.y, r.x + r.w, r.y + r.h, k);
+  c.arcTo(r.x + r.w, r.y + r.h, r.x, r.y + r.h, k);
+  c.arcTo(r.x, r.y + r.h, r.x, r.y, k);
+  c.arcTo(r.x, r.y, r.x + r.w, r.y, k);
+  c.closePath();
+}
+
+/* Giro de las formas: rot es el ángulo en radianes alrededor del centro. x, y, w, h describen la
+   forma sin girar, así el redondeo, el grosor y el movimiento funcionan igual que antes. */
+
+function center(el) {
+  const r = normRect(el);
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+}
+
+// Lleva un punto de la pizarra al marco de la forma sin girar.
+function toLocal(el, x, y) {
+  if (!el.rot) return { x, y };
+  const o = center(el);
+  const cos = Math.cos(-el.rot);
+  const sin = Math.sin(-el.rot);
+  return { x: o.x + (x - o.x) * cos - (y - o.y) * sin, y: o.y + (x - o.x) * sin + (y - o.y) * cos };
+}
+
+// ¿El punto cae dentro de la forma? En los rectángulos el redondeo no se tiene en cuenta.
+function insideShape(el, px, py, inset = 0) {
+  const { x, y } = toLocal(el, px, py);
+  const r = normRect(el);
+  if (el.type === 'ellipse') {
+    const rx = r.w / 2 - inset;
+    const ry = r.h / 2 - inset;
+    if (rx <= 0 || ry <= 0) return false;
+    return ((x - r.x - r.w / 2) / rx) ** 2 + ((y - r.y - r.h / 2) / ry) ** 2 < 1;
+  }
+  return x > r.x + inset && x < r.x + r.w - inset && y > r.y + inset && y < r.y + r.h - inset;
 }
 
 function bounds(el) {
@@ -586,10 +668,24 @@ function bounds(el) {
     const m = f * el.lw / 2;
     return { x0: x0 - m, y0: y0 - m, x1: x1 + m, y1: y1 + m };
   }
-  if (el.type === 'rect') {
+  if (isBox(el)) {
     const r = normRect(el);
     const m = el.lw / 2;
-    return { x0: r.x - m, y0: r.y - m, x1: r.x + r.w + m, y1: r.y + r.h + m };
+    if (!el.rot) return { x0: r.x - m, y0: r.y - m, x1: r.x + r.w + m, y1: r.y + r.h + m };
+    // Caja que contiene la forma girada.
+    const o = center(el);
+    const cos = Math.cos(el.rot);
+    const sin = Math.sin(el.rot);
+    let hw;
+    let hh;
+    if (el.type === 'ellipse') {
+      hw = Math.hypot(r.w / 2 * cos, r.h / 2 * sin);
+      hh = Math.hypot(r.w / 2 * sin, r.h / 2 * cos);
+    } else {
+      hw = (r.w * Math.abs(cos) + r.h * Math.abs(sin)) / 2;
+      hh = (r.w * Math.abs(sin) + r.h * Math.abs(cos)) / 2;
+    }
+    return { x0: o.x - hw - m, y0: o.y - hh - m, x1: o.x + hw + m, y1: o.y + hh + m };
   }
   const w = textWidth(el);
   const x0 = el.x - w * ALIGN_SHIFT[el.align || 'left'];
@@ -605,6 +701,23 @@ function allBounds(elements) {
     b.x1 = Math.max(b.x1, e.x1); b.y1 = Math.max(b.y1, e.y1);
   }
   return b;
+}
+
+// Esquinas del recuadro de selección. En una forma girada el recuadro gira con ella.
+function selCorners(el) {
+  const pad = 6;
+  if (!isBox(el)) {
+    const b = bounds(el);
+    return [{ x: b.x0 - pad, y: b.y0 - pad }, { x: b.x1 + pad, y: b.y0 - pad },
+      { x: b.x1 + pad, y: b.y1 + pad }, { x: b.x0 - pad, y: b.y1 + pad }];
+  }
+  const r = normRect(el);
+  const o = center(el);
+  const hw = r.w / 2 + el.lw / 2 + pad;
+  const hh = r.h / 2 + el.lw / 2 + pad;
+  const cos = Math.cos(el.rot || 0);
+  const sin = Math.sin(el.rot || 0);
+  return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([x, y]) => ({ x: o.x + x * cos - y * sin, y: o.y + x * sin + y * cos }));
 }
 
 function normRect(r) {
@@ -630,12 +743,26 @@ function paint() {
   if (draft) drawElement(g, draft);
   const sel = selectedId && board.elements.find(el => el.id === selectedId);
   if (sel) {
-    const b = bounds(sel);
+    const pts = selCorners(sel);
     g.save();
     g.strokeStyle = luminance(board.bg) > 0.4 ? '#1a73e8' : '#5aa9ff';
     g.lineWidth = 1.5;
     g.setLineDash([6, 4]);
-    g.strokeRect(b.x0 - 6, b.y0 - 6, b.x1 - b.x0 + 12, b.y1 - b.y0 + 12);
+    g.beginPath();
+    pts.forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
+    g.closePath();
+    g.stroke();
+    // Las formas se giran desde las esquinas: un cuadrito marca cada una.
+    if (isBox(sel) && tool === 'select') {
+      g.setLineDash([]);
+      g.fillStyle = board.bg;
+      for (const q of pts) {
+        g.beginPath();
+        g.rect(q.x - 3.5, q.y - 3.5, 7, 7);
+        g.fill();
+        g.stroke();
+      }
+    }
     g.restore();
   }
   $('recenter').hidden = !view.x && !view.y;
@@ -720,11 +847,10 @@ function hitInk(el, x, y, tol) {
   const b = bounds(el);
   if (x < b.x0 - tol || x > b.x1 + tol || y < b.y0 - tol || y > b.y1 + tol) return false;
   if (el.type === 'text') return true;
-  if (el.type === 'rect') {
-    const r = normRect(el);
+  if (isBox(el)) {
+    // Sobre el borde: fuera del contorno interior y dentro del exterior.
     const m = el.lw / 2 + tol;
-    const inner = x > r.x + m && x < r.x + r.w - m && y > r.y + m && y < r.y + r.h - m;
-    return !inner;
+    return !insideShape(el, x, y, m) && insideShape(el, x, y, -m);
   }
   const s = el.pts;
   if (s.length === 3) return Math.hypot(x - s[0], y - s[1]) <= s[2] * el.lw / 2 + tol;
@@ -734,15 +860,12 @@ function hitInk(el, x, y, tol) {
   return false;
 }
 
-// Primero lo que está justo bajo el puntero; si no hay nada, el interior de un rectángulo.
+// Primero lo que está justo bajo el puntero; si no hay nada, el interior de una forma.
 function pick(x, y, tol = 6) {
   const els = board.elements;
   for (let i = els.length - 1; i >= 0; i--) if (hitInk(els[i], x, y, tol)) return els[i];
   for (let i = els.length - 1; i >= 0; i--) {
-    const el = els[i];
-    if (el.type !== 'rect') continue;
-    const r = normRect(el);
-    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return el;
+    if (isBox(els[i]) && insideShape(els[i], x, y)) return els[i];
   }
   return null;
 }
@@ -957,9 +1080,9 @@ canvas.addEventListener('pointerdown', e => {
   if (tool === 'pen') {
     draft = { id: uid(), type: 'stroke', color: ink, lw: WIDTHS[widthIdx], pts: [p.x, p.y, force(e)], live: true };
     gesture = { type: 'pen' };
-  } else if (tool === 'rect' || tool === 'square') {
-    draft = { id: uid(), type: 'rect', color: ink, lw: WIDTHS[widthIdx], x: p.x, y: p.y, w: 0, h: 0 };
-    gesture = { type: 'rect', sx: p.x, sy: p.y };
+  } else if (SHAPES[tool]) {
+    draft = { id: uid(), type: SHAPES[tool], color: ink, lw: WIDTHS[widthIdx], x: p.x, y: p.y, w: 0, h: 0 };
+    gesture = { type: 'shape', sx: p.x, sy: p.y };
   } else if (tool === 'text') {
     // Se abre al soltar: si se abriera al presionar, el clic le quitaría el foco enseguida.
     e.preventDefault();
@@ -968,6 +1091,12 @@ canvas.addEventListener('pointerdown', e => {
     gesture = { type: 'erase', done: false };
     eraseAt(p);
   } else if (tool === 'select') {
+    const rt = rotateHandleAt(p);
+    if (rt) {
+      const o = center(rt);
+      gesture = { type: 'rotate', id: rt.id, ox: o.x, oy: o.y, a0: Math.atan2(p.y - o.y, p.x - o.x), r0: rt.rot || 0, moved: false };
+      return;
+    }
     const el = pick(p.x, p.y);
     selectedId = el ? el.id : null;
     if (el) gesture = { type: 'move', id: el.id, lx: p.x, ly: p.y, moved: false };
@@ -978,7 +1107,10 @@ canvas.addEventListener('pointerdown', e => {
 
 canvas.addEventListener('pointermove', e => {
   if (!gesture) {
-    if (tool === 'select' && !spaceDown) canvas.style.cursor = pick(...Object.values(point(e))) ? 'move' : 'default';
+    if (tool === 'select' && !spaceDown) {
+      const p = point(e);
+      canvas.style.cursor = rotateHandleAt(p) ? ROTATE_CURSOR : pick(p.x, p.y) ? 'move' : 'default';
+    }
     return;
   }
   if (gesture.type === 'pan') {
@@ -997,10 +1129,10 @@ canvas.addEventListener('pointermove', e => {
       s.push(q.x, q.y, force(ev));
     }
     render();
-  } else if (gesture.type === 'rect') {
+  } else if (gesture.type === 'shape') {
     let w = p.x - gesture.sx;
     let h = p.y - gesture.sy;
-    if (tool === 'square' || e.shiftKey) {
+    if (e.shiftKey) {
       const side = Math.max(Math.abs(w), Math.abs(h));
       w = Math.sign(w || 1) * side;
       h = Math.sign(h || 1) * side;
@@ -1021,8 +1153,37 @@ canvas.addEventListener('pointermove', e => {
     gesture.lx = p.x;
     gesture.ly = p.y;
     render();
+  } else if (gesture.type === 'rotate') {
+    const el = board.elements.find(x => x.id === gesture.id);
+    if (!el) return;
+    let a = gesture.r0 + Math.atan2(p.y - gesture.oy, p.x - gesture.ox) - gesture.a0;
+    if (e.shiftKey) a = Math.round(a / ROTATE_SNAP) * ROTATE_SNAP;
+    a = Math.round(Math.atan2(Math.sin(a), Math.cos(a)) * 1e4) / 1e4; // entre −180° y 180°
+    if (a === (el.rot || 0)) return;
+    if (!gesture.moved) { checkpoint(); gesture.moved = true; }
+    if (a) el.rot = a; else delete el.rot;
+    render();
   }
 });
+
+/* ---------- Girar ----------
+   Con «Seleccionar», una forma seleccionada se gira arrastrando desde cerca de una de las esquinas
+   de su recuadro, como en Fireworks. Con Mayús el giro va de 15° en 15°. */
+
+const ROTATE_SNAP = Math.PI / 12;
+const ROTATE_GRAB = 12; // px alrededor de cada esquina
+const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M18.500 12a6.500 6.500 0 1 1-2-4.700M17 3.500v4h-4" stroke="#fff" stroke-width="4"/>'
+  + '<path d="M18.500 12a6.500 6.500 0 1 1-2-4.700M17 3.500v4h-4" stroke="#000" stroke-width="1.800"/></g></svg>',
+)}") 12 12, crosshair`;
+
+function rotateHandleAt(p) {
+  if (tool !== 'select') return null;
+  const el = selected();
+  if (!el || !isBox(el)) return null;
+  return selCorners(el).some(q => Math.hypot(p.x - q.x, p.y - q.y) <= ROTATE_GRAB) ? el : null;
+}
 
 function endGesture() {
   if (!gesture) return;
@@ -1042,7 +1203,7 @@ function endGesture() {
     checkpoint();
     board.elements.push(el);
     changed();
-  } else if (gs.type === 'rect' && draft) {
+  } else if (gs.type === 'shape' && draft) {
     const el = draft;
     draft = null;
     if (Math.abs(el.w) < 3 && Math.abs(el.h) < 3) { render(); return; }
@@ -1050,7 +1211,7 @@ function endGesture() {
     checkpoint();
     board.elements.push(el);
     changed();
-  } else if (gs.type === 'move' && gs.moved) {
+  } else if ((gs.type === 'move' || gs.type === 'rotate') && gs.moved) {
     changed();
   }
 }
@@ -1059,10 +1220,62 @@ canvas.addEventListener('pointercancel', endGesture);
 canvas.addEventListener('lostpointercapture', endGesture);
 
 canvas.addEventListener('dblclick', e => {
-  if (tool !== 'select') return;
+  if (tool !== 'select' && !SHAPES[tool]) return;
   const p = point(e);
+  // Doble clic sobre el borde de un rectángulo: pedir el redondeo de sus esquinas.
+  const els = board.elements;
+  for (let i = els.length - 1; i >= 0; i--) {
+    if (els[i].type === 'rect' && hitInk(els[i], p.x, p.y, 8)) { openRadius(els[i]); return; }
+  }
+  if (tool !== 'select') return;
   const el = pick(p.x, p.y);
   if (el && el.type === 'text') startEdit(el);
+});
+
+/* ---------- Redondeo de esquinas ---------- */
+
+const radiusPop = $('radiusPop');
+const radiusInput = $('radiusInput');
+let radiusEdit = null; // { id, saved }: el rectángulo y si ya hay instantánea para deshacer
+
+function openRadius(el) {
+  closePops();
+  selectedId = el.id;
+  radiusEdit = { id: el.id, saved: false };
+  radiusInput.value = String(el.radius || 0);
+  radiusPop.hidden = false;
+  // Sobre el rectángulo (aunque esté girado); si no cabe arriba, justo debajo de su borde superior.
+  const c = canvas.getBoundingClientRect();
+  const b = bounds(el);
+  const top = c.top + view.y + b.y0;
+  const h = radiusPop.offsetHeight;
+  const left = Math.min(Math.max(8, c.left + view.x + b.x0), window.innerWidth - radiusPop.offsetWidth - 8);
+  radiusPop.style.left = `${left}px`;
+  radiusPop.style.top = `${top - h - 8 >= c.top ? top - h - 8 : top + el.lw + 8}px`;
+  openPop = radiusPop;
+  paintColors();
+  render();
+  radiusInput.focus();
+  radiusInput.select();
+}
+
+radiusInput.addEventListener('input', () => {
+  const el = radiusEdit && board.elements.find(x => x.id === radiusEdit.id);
+  const v = Math.round(Number(radiusInput.value));
+  if (!el || radiusInput.value === '' || !Number.isFinite(v)) return;
+  const k = Math.max(0, Math.min(MAX_RADIUS, v));
+  if ((el.radius || 0) === k) return;
+  if (!radiusEdit.saved) { checkpoint(); radiusEdit.saved = true; }
+  if (k) el.radius = k; else delete el.radius;
+  changed();
+});
+// Al salir del campo se corrige lo que esté fuera de rango.
+radiusInput.addEventListener('change', () => {
+  const el = radiusEdit && board.elements.find(x => x.id === radiusEdit.id);
+  if (el) radiusInput.value = String(el.radius || 0);
+});
+radiusInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); closePops(); }
 });
 
 function eraseAt(p) {
@@ -1081,7 +1294,8 @@ $('recenter').addEventListener('click', () => { view.x = 0; view.y = 0; render()
 
 /* ---------- Herramientas, grosor y colores ---------- */
 
-const CURSORS = { select: 'default', pen: 'crosshair', rect: 'crosshair', square: 'crosshair', text: 'text', erase: 'cell' };
+const CURSORS = { select: 'default', pen: 'crosshair', text: 'text', erase: 'cell' };
+for (const t in SHAPES) CURSORS[t] = 'crosshair';
 
 function paintCursor() {
   canvas.style.cursor = spaceDown ? 'grab' : CURSORS[tool];
@@ -1184,6 +1398,12 @@ document.querySelectorAll('[data-width]').forEach(b => b.addEventListener('click
 let openPop = null;
 function closePops() {
   if (openPop) openPop.hidden = true;
+  // Fuera de «Seleccionar», el rectángulo se deselecciona al cerrar: así el color o el grosor
+  // que se elijan después son para lo próximo que se dibuje, no para él.
+  if (openPop === radiusPop) {
+    radiusEdit = null;
+    if (tool !== 'select') { selectedId = null; paintColors(); render(); }
+  }
   openPop = null;
 }
 document.querySelectorAll('[data-pop]').forEach(btn => btn.addEventListener('click', () => {
@@ -1204,7 +1424,7 @@ document.addEventListener('pointerdown', e => {
 
 /* ---------- Teclado ---------- */
 
-const SHORTCUTS = { v: 'select', p: 'pen', r: 'rect', c: 'square', t: 'text', e: 'erase' };
+const SHORTCUTS = { v: 'select', p: 'pen', r: 'rect', o: 'ellipse', t: 'text', e: 'erase' };
 
 window.addEventListener('keydown', e => {
   // Ctrl + y Ctrl − cambian el tamaño del texto mientras se escribe o con un texto seleccionado
