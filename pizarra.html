@@ -2370,13 +2370,42 @@ function useBoard(b) {
   render();
 }
 
+// «Nueva» deja todo como al abrir la Pizarra por primera vez: lápiz, trazo blanco, sin relleno,
+// con borde, opacidad 100 %, grosor medio y texto de 32 px alineado a la izquierda.
+function resetTools() {
+  clearSel();
+  ink = DEFAULT_INK;
+  fill = null;
+  border = true;
+  alpha = 100;
+  textSize = 32;
+  textAlign = 'left';
+  lastShape = 'rect';
+  try {
+    for (const k of ['pizarra.tool', 'pizarra.shape', 'pizarra.textSize', 'pizarra.textAlign']) localStorage.removeItem(k);
+  } catch (e) { /* sin preferencias guardadas */ }
+  setWidth(1);
+  setTool('pen');
+  paintColors();
+}
+
 $('newBtn').addEventListener('click', async () => {
   if (editing) commitText();
-  if (!worthKeeping(board)) { toast('Ya estás en una pizarra nueva.'); return; }
+  if (!worthKeeping(board)) {
+    resetTools();
+    if (board.bg !== DEFAULT_BG) {
+      board.bg = DEFAULT_BG;
+      resetHistory();
+      paintColors();
+      changed();
+    }
+    toast('Ya estás en una pizarra nueva. Herramientas y colores, como al principio.');
+    return;
+  }
   // El cambio es inmediato; la anterior se guarda por detrás, así nada de lo que dibujes se cruza.
   const old = board;
-  ink = DEFAULT_INK;
   useBoard(newBoard());
+  resetTools();
   await saveNow(old);
   toast('Pizarra nueva. La anterior quedó en el historial.');
   if (!$('drawer').hidden) renderList();
