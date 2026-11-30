@@ -703,21 +703,34 @@ function allBounds(elements) {
   return b;
 }
 
+/* Recuadro de selección de una forma: centro, medio ancho y medio alto (con el grosor del borde) y
+   el giro. Los puntos se dan en el marco de la forma, (sx, sy) entre −1 y 1, y se pasan a la pizarra. */
+function frameOf(el) {
+  const r = normRect(el);
+  const o = center(el);
+  const rot = el.rot || 0;
+  return { o, hw: r.w / 2 + el.lw / 2, hh: r.h / 2 + el.lw / 2, cos: Math.cos(rot), sin: Math.sin(rot) };
+}
+
+function framePoint(f, sx, sy) {
+  const x = sx * f.hw;
+  const y = sy * f.hh;
+  return { x: f.o.x + x * f.cos - y * f.sin, y: f.o.y + x * f.sin + y * f.cos };
+}
+
+// Las 8 asas de una forma: 4 esquinas y el medio de cada lado.
+const HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
+
 // Esquinas del recuadro de selección. En una forma girada el recuadro gira con ella.
 function selCorners(el) {
-  const pad = 6;
   if (!isBox(el)) {
+    const pad = 6;
     const b = bounds(el);
     return [{ x: b.x0 - pad, y: b.y0 - pad }, { x: b.x1 + pad, y: b.y0 - pad },
       { x: b.x1 + pad, y: b.y1 + pad }, { x: b.x0 - pad, y: b.y1 + pad }];
   }
-  const r = normRect(el);
-  const o = center(el);
-  const hw = r.w / 2 + el.lw / 2 + pad;
-  const hh = r.h / 2 + el.lw / 2 + pad;
-  const cos = Math.cos(el.rot || 0);
-  const sin = Math.sin(el.rot || 0);
-  return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([x, y]) => ({ x: o.x + x * cos - y * sin, y: o.y + x * sin + y * cos }));
+  const f = frameOf(el);
+  return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => framePoint(f, sx, sy));
 }
 
 function normRect(r) {
@@ -745,23 +758,28 @@ function paint() {
   if (sel) {
     const pts = selCorners(sel);
     g.save();
-    g.strokeStyle = luminance(board.bg) > 0.4 ? '#1a73e8' : '#5aa9ff';
-    g.lineWidth = 1.5;
-    g.setLineDash([6, 4]);
+    const accent = luminance(board.bg) > 0.4 ? '#1a73e8' : '#5aa9ff';
+    const handles = isBox(sel) && tool === 'select';
+    g.strokeStyle = accent;
+    g.lineWidth = handles ? 1 : 1.5;
+    if (!handles) g.setLineDash([6, 4]);
     g.beginPath();
     pts.forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
     g.closePath();
     g.stroke();
-    // Las formas se giran desde las esquinas: un cuadrito marca cada una.
-    if (isBox(sel) && tool === 'select') {
-      g.setLineDash([]);
-      g.fillStyle = board.bg;
-      for (const q of pts) {
-        g.beginPath();
-        g.rect(q.x - 3.5, q.y - 3.5, 7, 7);
-        g.fill();
-        g.stroke();
+    // Como en Fireworks: 8 asas para cambiar el tamaño y un punto en el centro, el eje del giro.
+    if (handles) {
+      const f = frameOf(sel);
+      g.fillStyle = accent;
+      for (const [sx, sy] of HANDLES) {
+        const q = framePoint(f, sx, sy);
+        g.fillRect(q.x - HANDLE_SIZE / 2, q.y - HANDLE_SIZE / 2, HANDLE_SIZE, HANDLE_SIZE);
       }
+      g.beginPath();
+      g.arc(f.o.x, f.o.y, 3, 0, Math.PI * 2);
+      g.fillStyle = board.bg;
+      g.fill();
+      g.stroke();
     }
     g.restore();
   }
@@ -1121,10 +1139,17 @@ canvas.addEventListener('pointerdown', e => {
     gesture = { type: 'erase', done: false };
     eraseAt(p);
   } else if (tool === 'select') {
-    const rt = rotateHandleAt(p);
-    if (rt) {
-      const o = center(rt);
-      gesture = { type: 'rotate', id: rt.id, ox: o.x, oy: o.y, a0: Math.atan2(p.y - o.y, p.x - o.x), r0: rt.rot || 0, moved: false };
+    const tf = transformAt(p);
+    if (tf && tf.kind === 'resize') {
+      const f = frameOf(tf.el);
+      const r = normRect(tf.el);
+      gesture = { type: 'resize', id: tf.el.id, sx: tf.sx, sy: tf.sy, ox: f.o.x, oy: f.o.y, cos: f.cos, sin: f.sin,
+        hw: r.w / 2, hh: r.h / 2, start: toFrame(f, p), moved: false };
+      return;
+    }
+    if (tf) {
+      const o = center(tf.el);
+      gesture = { type: 'rotate', id: tf.el.id, ox: o.x, oy: o.y, a0: Math.atan2(p.y - o.y, p.x - o.x), r0: tf.el.rot || 0, moved: false };
       return;
     }
     const el = pick(p.x, p.y);
@@ -1139,7 +1164,8 @@ canvas.addEventListener('pointermove', e => {
   if (!gesture) {
     if (tool === 'select' && !spaceDown) {
       const p = point(e);
-      canvas.style.cursor = rotateHandleAt(p) ? ROTATE_CURSOR : pick(p.x, p.y) ? 'move' : 'default';
+      const tf = transformAt(p);
+      canvas.style.cursor = tf ? (tf.kind === 'resize' ? resizeCursor(tf) : ROTATE_CURSOR) : pick(p.x, p.y) ? 'move' : 'default';
     }
     return;
   }
@@ -1193,26 +1219,92 @@ canvas.addEventListener('pointermove', e => {
     if (!gesture.moved) { checkpoint(); gesture.moved = true; }
     if (a) el.rot = a; else delete el.rot;
     render();
+  } else if (gesture.type === 'resize') {
+    resizeTo(gesture, p, e.shiftKey);
   }
 });
 
-/* ---------- Girar ----------
-   Con «Seleccionar», una forma seleccionada se gira arrastrando desde cerca de una de las esquinas
-   de su recuadro, como en Fireworks. Con Mayús el giro va de 15° en 15°. */
+/* ---------- Cambiar el tamaño y girar ----------
+   Como en Fireworks, con «Seleccionar» y una forma seleccionada:
+   - sobre una de las 8 asas, arrastrar cambia el tamaño; el lado o la esquina opuesta queda fija
+     (con Mayús, las esquinas mantienen la proporción);
+   - fuera de la forma, cerca de su recuadro, arrastrar la gira alrededor del centro
+     (con Mayús, de 15° en 15°). */
 
+const HANDLE_SIZE = 7;
+const HANDLE_GRAB = 7;   // px alrededor del centro de cada asa
+const ROTATE_BAND = 30;  // px por fuera del recuadro donde se ofrece girar
 const ROTATE_SNAP = Math.PI / 12;
-const ROTATE_GRAB = 12; // px alrededor de cada esquina
+const MIN_SIZE = 2;
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M18.500 12a6.500 6.500 0 1 1-2-4.700M17 3.500v4h-4" stroke="#fff" stroke-width="4"/>'
   + '<path d="M18.500 12a6.500 6.500 0 1 1-2-4.700M17 3.500v4h-4" stroke="#000" stroke-width="1.800"/></g></svg>',
 )}") 12 12, crosshair`;
 
-function rotateHandleAt(p) {
+// Punto de la pizarra en el marco del recuadro (sin girar, con el centro en 0, 0).
+function toFrame(f, p) {
+  const dx = p.x - (f.o ? f.o.x : f.ox);
+  const dy = p.y - (f.o ? f.o.y : f.oy);
+  return { x: dx * f.cos + dy * f.sin, y: -dx * f.sin + dy * f.cos };
+}
+
+// ¿Qué haría arrastrar desde p? { kind: 'resize', sx, sy, el }, { kind: 'rotate', el } o null.
+function transformAt(p) {
   if (tool !== 'select') return null;
   const el = selected();
   if (!el || !isBox(el)) return null;
-  return selCorners(el).some(q => Math.hypot(p.x - q.x, p.y - q.y) <= ROTATE_GRAB) ? el : null;
+  const f = frameOf(el);
+  for (const [sx, sy] of HANDLES) {
+    const q = framePoint(f, sx, sy);
+    if (Math.abs(p.x - q.x) <= HANDLE_GRAB && Math.abs(p.y - q.y) <= HANDLE_GRAB) return { kind: 'resize', sx, sy, el };
+  }
+  const l = toFrame(f, p);
+  const out = Math.hypot(Math.max(0, Math.abs(l.x) - f.hw), Math.max(0, Math.abs(l.y) - f.hh));
+  return out > 0 && out <= ROTATE_BAND ? { kind: 'rotate', el } : null;
+}
+
+// La flecha de cada asa sigue el giro de la forma.
+function resizeCursor(tf) {
+  const deg = ((Math.atan2(tf.sy, tf.sx) + (tf.el.rot || 0)) * 180 / Math.PI % 180 + 180) % 180;
+  return ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][Math.round(deg / 45) % 4];
+}
+
+function resizeTo(gs, p, keepRatio) {
+  const el = board.elements.find(x => x.id === gs.id);
+  if (!el) return;
+  // Todo se calcula en el marco de la forma al empezar: el asa sigue al puntero y el lado opuesto
+  // (o el centro, en el eje que el asa no mueve) queda donde estaba.
+  const l = toFrame(gs, p);
+  let x0 = -gs.hw; let x1 = gs.hw; let y0 = -gs.hh; let y1 = gs.hh;
+  if (gs.sx) {
+    const hx = gs.sx * gs.hw + l.x - gs.start.x;
+    [x0, x1] = gs.sx > 0 ? [-gs.hw, hx] : [hx, gs.hw];
+  }
+  if (gs.sy) {
+    const hy = gs.sy * gs.hh + l.y - gs.start.y;
+    [y0, y1] = gs.sy > 0 ? [-gs.hh, hy] : [hy, gs.hh];
+  }
+  if (keepRatio && gs.sx && gs.sy && gs.hw && gs.hh) {
+    const k = Math.max(Math.abs(x1 - x0) / (2 * gs.hw), Math.abs(y1 - y0) / (2 * gs.hh));
+    if (gs.sx > 0) x1 = x0 + Math.sign(x1 - x0 || 1) * 2 * gs.hw * k; else x0 = x1 - Math.sign(x1 - x0 || 1) * 2 * gs.hw * k;
+    if (gs.sy > 0) y1 = y0 + Math.sign(y1 - y0 || 1) * 2 * gs.hh * k; else y0 = y1 - Math.sign(y1 - y0 || 1) * 2 * gs.hh * k;
+  }
+  // Pasar el asa al otro lado voltea la forma, como al dibujarla.
+  const w = Math.max(MIN_SIZE, Math.abs(x1 - x0));
+  const h = Math.max(MIN_SIZE, Math.abs(y1 - y0));
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const ox = gs.ox + cx * gs.cos - cy * gs.sin;
+  const oy = gs.oy + cx * gs.sin + cy * gs.cos;
+  const nx = Math.round((ox - w / 2) * 100) / 100;
+  const ny = Math.round((oy - h / 2) * 100) / 100;
+  const nw = Math.round(w * 100) / 100;
+  const nh = Math.round(h * 100) / 100;
+  if (nx === el.x && ny === el.y && nw === el.w && nh === el.h) return;
+  if (!gs.moved) { checkpoint(); gs.moved = true; }
+  Object.assign(el, { x: nx, y: ny, w: nw, h: nh });
+  render();
 }
 
 function endGesture() {
@@ -1241,7 +1333,7 @@ function endGesture() {
     checkpoint();
     board.elements.push(el);
     changed();
-  } else if ((gs.type === 'move' || gs.type === 'rotate') && gs.moved) {
+  } else if (['move', 'rotate', 'resize'].includes(gs.type) && gs.moved) {
     changed();
   }
 }
