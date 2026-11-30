@@ -134,6 +134,39 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .nofill i { width: 18px; height: 18px; border: 1px solid rgba(127, 127, 127, .45); border-radius: 4px; }
 .nofill[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.grad-title { margin-top: 12px !important; }
+.grad { display: flex; align-items: center; gap: 8px; }
+.grad input[type="color"] { width: 30px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+.grad-bar { flex: 1; height: 28px; border: 1px solid rgba(127, 127, 127, .45); border-radius: 6px; cursor: pointer; }
+.grad-bar[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.grad-bar { position: relative; padding: 0; }
+/* Punto que marca dónde está la mitad del cambio entre los dos colores. */
+.grad-mid {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, .35);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .55);
+  transform: translate(-50%, -50%);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.grad-opts { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); }
+.grad-opts label { display: flex; align-items: center; gap: 4px; }
+.grad-opts input[type="number"] {
+  width: 56px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
 
 /* ---------- Ventanas emergentes ---------- */
 .pop {
@@ -428,6 +461,20 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <button class="nofill" id="noFill"><i></i> Sin relleno</button>
   <div class="swatches" id="fillSwatches"></div>
   <label class="custom"><input type="color" id="fillCustom"> Otro color…</label>
+  <h3 class="grad-title">Degradado</h3>
+  <div class="grad">
+    <input type="color" id="gradFrom" value="#ff5252" aria-label="Color inicial del degradado">
+    <button class="grad-bar" id="gradApply" title="Aplicar este degradado. Arrastra el punto para mover el centro del cambio de color"><span class="grad-mid" id="gradMid" title="Centro del cambio de color. Doble clic: a la mitad"></span></button>
+    <input type="color" id="gradTo" value="#2196f3" aria-label="Color final del degradado">
+  </div>
+  <div class="grad-opts">
+    <select id="gradKind" class="size" aria-label="Tipo de degradado">
+      <option value="linear">Lineal</option>
+      <option value="radial">Radial</option>
+    </select>
+    <label id="gradAngleBox">Ángulo <input type="number" id="gradAngle" min="0" max="359" step="15" value="0" inputmode="numeric">°</label>
+    <button class="tb" id="gradSwap" title="Invertir los colores"><svg viewBox="0 0 24 24"><path d="M7 7h12l-3-3M17 17H5l3 3"/></svg></button>
+  </div>
 </div>
 <div class="pop alpha-pop" id="widthPop" hidden>
   <h3>Grosor del trazo</h3>
@@ -548,7 +595,10 @@ function contrast(a, b) {
    Una pizarra guarda sus elementos como vectores, así se pueden mover, deshacer y exportar a
    cualquier tamaño. Las coordenadas son píxeles de la pizarra; la vista puede desplazarse.
    - stroke: { pts: [x, y, f, …] } donde f multiplica el grosor (presión del lápiz).
-   - rect y ellipse pueden llevar noBorder (sin trazo: solo el relleno) y fill? (color de relleno; sin él quedan huecas).
+   - rect y ellipse pueden llevar noBorder (sin trazo: solo el relleno) y fill? (relleno; sin él quedan huecas).
+     fill es un color o un degradado { kind: 'linear' | 'radial', from, to, angle, mid? } (angle en
+     grados: 0 va de izquierda a derecha, 90 de arriba abajo; mid, de 5 a 95, es el punto en % donde
+     el color está a mitad de camino entre los dos; sin él, 50).
    - rect:   { x, y, w, h, radius? } con radius de 1 a 100: el redondeo de las cuatro esquinas en
              porcentaje, como en Fireworks. 100 = la mitad del lado menor (los extremos quedan en medio círculo).
    - ellipse: { x, y, w, h } (la caja que contiene el óvalo o el círculo).
@@ -749,7 +799,7 @@ function drawBody(c, el) {
     }
     const path = shapePath2D(el);
     if (el.fill && !isOpen(el)) {
-      c.fillStyle = el.fill;
+      c.fillStyle = fillStyleOf(c, el);
       c.fill(path);
     }
     if (!el.noBorder || isOpen(el)) c.stroke(path);
@@ -764,6 +814,50 @@ function drawBody(c, el) {
     textLines(el).forEach((line, i) => c.fillText(line, el.x, el.y + (i + 0.5) * el.size * LINE_H));
   }
 }
+
+// El relleno como lo pide el lienzo: un color, o un degradado medido sobre la caja de la forma sin
+// girar (el lienzo ya está girado), así el degradado gira con ella.
+function fillStyleOf(c, el) {
+  const f = el.fill;
+  if (typeof f === 'string') return f;
+  const r = normRect(el);
+  const cx = r.x + r.w / 2;
+  const cy = r.y + r.h / 2;
+  let gr;
+  if (f.kind === 'radial') {
+    gr = c.createRadialGradient(cx, cy, 0, cx, cy, Math.max(r.w, r.h) / 2 || 1);
+  } else {
+    const a = (f.angle || 0) * Math.PI / 180;
+    const dx = Math.cos(a);
+    const dy = Math.sin(a);
+    const half = (Math.abs(r.w * dx) + Math.abs(r.h * dy)) / 2 || 1; // de borde a borde
+    gr = c.createLinearGradient(cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half);
+  }
+  gr.addColorStop(0, f.from);
+  if (f.mid && f.mid !== 50) gr.addColorStop(f.mid / 100, mixHex(f.from, f.to));
+  gr.addColorStop(1, f.to);
+  return gr;
+}
+
+// El color a mitad de camino entre dos colores #rrggbb.
+function mixHex(a, b) {
+  const x = parseInt(a.slice(1), 16);
+  const y = parseInt(b.slice(1), 16);
+  const ch = sh => Math.round(((x >> sh & 255) + (y >> sh & 255)) / 2);
+  return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0')}`;
+}
+
+// El mismo relleno en CSS, para la muestra de la barra.
+function fillCss(f, flat) {
+  if (!f || typeof f === 'string') return f || '';
+  const stops = f.mid && f.mid !== 50 ? `${f.from} 0%, ${mixHex(f.from, f.to)} ${f.mid}%, ${f.to} 100%` : `${f.from}, ${f.to}`;
+  // flat: siempre de izquierda a derecha, para la barra del panel, donde se ubica el punto medio.
+  if (flat) return `linear-gradient(90deg, ${stops})`;
+  return f.kind === 'radial' ? `radial-gradient(circle, ${stops})` : `linear-gradient(${(f.angle || 0) + 90}deg, ${stops})`;
+}
+
+const sameFill = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const copyFill = f => (f && typeof f === 'object' ? { ...f } : f);
 
 function shapePath2D(el) {
   const path = new Path2D();
@@ -1519,7 +1613,7 @@ canvas.addEventListener('pointerdown', e => {
     draft = { id: uid(), type: sh.type, color: ink, lw: lineW, x: p.x, y: p.y, w: 0, h: 0 };
     if (sh.kind) draft.kind = sh.kind;
     if (sh.n) draft.n = sh.n;
-    if (fill) draft.fill = fill;
+    if (fill) draft.fill = copyFill(fill);
     if (!border) draft.noBorder = true;
     if (alpha < 100) draft.alpha = alpha;
     gesture = { type: 'shape', sx: p.x, sy: p.y };
@@ -1982,11 +2076,11 @@ function setNoStroke() {
 function setFill(c, fromPicker) {
   fill = c;
   const shapes = [];
-  forEachLeaf(selection(), el => { if (isBox(el) && (el.fill || null) !== c) shapes.push(el); });
+  forEachLeaf(selection(), el => { if (isBox(el) && !isOpen(el) && !sameFill(el.fill, c)) shapes.push(el); });
   if (shapes.length) {
     if (!fromPicker || !pickerSession.fill) checkpoint();
     if (fromPicker) pickerSession.fill = true;
-    for (const el of shapes) if (c) el.fill = c; else delete el.fill;
+    for (const el of shapes) if (c) el.fill = copyFill(c); else delete el.fill;
     changed();
   }
   paintColors();
@@ -2035,10 +2129,23 @@ function paintColors() {
   // Con una forma seleccionada se muestra su relleno; si no, el de las formas nuevas.
   const shownFill = el && isBox(el) ? el.fill || null : fill;
   $('fillChip').classList.toggle('none', !shownFill);
-  $('fillChip').style.background = shownFill || '';
-  if (shownFill) $('fillCustom').value = shownFill;
+  $('fillChip').style.background = fillCss(shownFill);
+  if (typeof shownFill === 'string') $('fillCustom').value = shownFill;
   $('noFill').setAttribute('aria-pressed', String(!shownFill));
   $('fillSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === shownFill)));
+  // Si lo que se muestra es un degradado, sus controles lo reflejan.
+  const isGrad = !!shownFill && typeof shownFill === 'object';
+  if (isGrad) {
+    $('gradFrom').value = shownFill.from;
+    $('gradTo').value = shownFill.to;
+    $('gradKind').value = shownFill.kind;
+    if (document.activeElement !== $('gradAngle')) $('gradAngle').value = String(shownFill.angle || 0);
+    gradMid = shownFill.mid || 50;
+  }
+  $('gradAngleBox').hidden = $('gradKind').value === 'radial';
+  $('gradApply').style.background = fillCss(gradFromControls(), true);
+  $('gradMid').style.left = `${gradMid}%`;
+  $('gradApply').setAttribute('aria-pressed', String(isGrad));
   // El tamaño mostrado es el del texto que se escribe o el seleccionado; si no, el de los textos nuevos.
   const size = editing ? editing.size : el && el.type === 'text' ? el.size : textSize;
   const box = $('textSize');
@@ -2069,6 +2176,59 @@ buildSwatches($('inkSwatches'), INK_SWATCHES, c => setInk(c));
 buildSwatches($('bgSwatches'), BG_SWATCHES, c => setBg(c));
 buildSwatches($('fillSwatches'), INK_SWATCHES, c => setFill(c));
 $('noFill').addEventListener('click', () => setFill(null));
+
+// Degradado: tocar cualquiera de sus controles lo aplica.
+let gradMid = 50; // punto medio del degradado, en %
+
+function gradFromControls() {
+  const angle = ((Math.round(Number($('gradAngle').value)) || 0) % 360 + 360) % 360;
+  const g = { kind: $('gradKind').value, from: $('gradFrom').value, to: $('gradTo').value, angle };
+  if (gradMid !== 50) g.mid = gradMid;
+  return g;
+}
+const applyGrad = () => setFill(gradFromControls(), true);
+let midDragged = false; // el clic que termina un arrastre del punto no vuelve a aplicar
+$('gradApply').addEventListener('click', () => {
+  if (midDragged) { midDragged = false; return; }
+  applyGrad();
+});
+
+// El punto medio se arrastra por la barra; queda entre el 5 y el 95 %.
+$('gradMid').addEventListener('pointerdown', e => {
+  e.preventDefault();
+  e.stopPropagation();
+  const bar = $('gradApply');
+  const mid = $('gradMid');
+  try { mid.setPointerCapture(e.pointerId); } catch (err) { /* sin captura: el arrastre sigue igual */ }
+  const move = ev => {
+    const r = bar.getBoundingClientRect();
+    gradMid = Math.max(5, Math.min(95, Math.round((ev.clientX - r.left) / r.width * 100)));
+    midDragged = true;
+    applyGrad();
+  };
+  const up = () => {
+    mid.removeEventListener('pointermove', move);
+    mid.removeEventListener('pointerup', up);
+    mid.removeEventListener('pointercancel', up);
+  };
+  mid.addEventListener('pointermove', move);
+  mid.addEventListener('pointerup', up);
+  mid.addEventListener('pointercancel', up);
+});
+$('gradMid').addEventListener('dblclick', e => {
+  e.stopPropagation();
+  gradMid = 50;
+  applyGrad();
+});
+for (const id of ['gradFrom', 'gradTo', 'gradAngle']) $(id).addEventListener('input', applyGrad);
+$('gradKind').addEventListener('change', applyGrad);
+$('gradAngle').addEventListener('change', e => { e.target.value = String(gradFromControls().angle); });
+$('gradSwap').addEventListener('click', () => {
+  const a = $('gradFrom').value;
+  $('gradFrom').value = $('gradTo').value;
+  $('gradTo').value = a;
+  applyGrad();
+});
 $('noStroke').addEventListener('click', setNoStroke);
 $('alphaRange').addEventListener('input', e => setAlpha(Number(e.target.value)));
 $('alphaInput').addEventListener('input', e => { if (e.target.value !== '') setAlpha(Number(e.target.value)); });
