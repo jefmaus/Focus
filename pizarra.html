@@ -116,6 +116,24 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .size:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .chip { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); box-shadow: inset 0 0 0 1px rgba(127, 127, 127, .35); }
 .chip.square { border-radius: 4px; }
+/* Sin relleno: el cuadro vacío con una raya roja, como en los programas de dibujo. */
+.chip.none, .nofill i {
+  background: linear-gradient(to top right, transparent calc(50% - 1px), #e53935 calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)), var(--surface);
+}
+.nofill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+.nofill i { width: 18px; height: 18px; border: 1px solid rgba(127, 127, 127, .45); border-radius: 4px; }
+.nofill[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
 /* ---------- Ventanas emergentes ---------- */
 .pop {
@@ -336,7 +354,8 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   </div>
 
   <div class="group" role="group" aria-label="Colores">
-    <button class="tb" data-pop="inkPop" title="Color del trazo, las formas y el texto"><i class="chip" id="inkChip"></i><span class="label">Trazo</span></button>
+    <button class="tb" data-pop="inkPop" title="Color del trazo, del borde de las formas y del texto"><i class="chip" id="inkChip"></i><span class="label">Trazo</span></button>
+    <button class="tb" data-pop="fillPop" title="Color de relleno de los rectángulos y óvalos"><i class="chip square" id="fillChip"></i><span class="label">Relleno</span></button>
     <button class="tb" data-pop="bgPop" title="Color de fondo de la pizarra"><i class="chip square" id="bgChip"></i><span class="label">Fondo</span></button>
   </div>
 
@@ -367,6 +386,12 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
   <h3>Trazo y texto</h3>
   <div class="swatches" id="inkSwatches"></div>
   <label class="custom"><input type="color" id="inkCustom"> Otro color…</label>
+</div>
+<div class="pop" id="fillPop" hidden>
+  <h3>Relleno de las formas</h3>
+  <button class="nofill" id="noFill"><i></i> Sin relleno</button>
+  <div class="swatches" id="fillSwatches"></div>
+  <label class="custom"><input type="color" id="fillCustom"> Otro color…</label>
 </div>
 <div class="pop" id="bgPop" hidden>
   <h3>Fondo</h3>
@@ -460,6 +485,7 @@ function contrast(a, b) {
    Una pizarra guarda sus elementos como vectores, así se pueden mover, deshacer y exportar a
    cualquier tamaño. Las coordenadas son píxeles de la pizarra; la vista puede desplazarse.
    - stroke: { pts: [x, y, f, …] } donde f multiplica el grosor (presión del lápiz).
+   - rect y ellipse llevan además fill? (color de relleno; sin él quedan huecas).
    - rect:   { x, y, w, h, radius? } con radius de 1 a 100: el redondeo de las cuatro esquinas en
              porcentaje, como en Fireworks. 100 = la mitad del lado menor (los extremos quedan en medio círculo).
    - ellipse: { x, y, w, h } (la caja que contiene el óvalo o el círculo).
@@ -479,6 +505,7 @@ function newBoard() {
 let board = newBoard();
 let tool = 'pen';
 let ink = DEFAULT_INK;
+let fill = null;      // relleno de las formas nuevas; null = sin relleno
 let widthIdx = 1;
 let textSize = 32;
 let textAlign = 'left';
@@ -601,6 +628,10 @@ function drawElement(c, el) {
     }
     c.beginPath();
     shapePath(c, el);
+    if (el.fill) {
+      c.fillStyle = el.fill;
+      c.fill();
+    }
     c.stroke();
     c.restore();
   } else if (el.type === 'group') {
@@ -899,6 +930,7 @@ function hitInk(el, x, y, tol) {
   if (el.type === 'text') return true;
   if (el.type === 'group') return el.items.some(it => hitInk(it, x, y, tol));
   if (isBox(el)) {
+    if (el.fill && insideShape(el, x, y)) return true; // una forma rellena se toca en toda su superficie
     // Sobre el borde: fuera del contorno interior y dentro del exterior.
     const m = el.lw / 2 + tol;
     return !insideShape(el, x, y, m) && insideShape(el, x, y, -m);
@@ -1240,6 +1272,7 @@ canvas.addEventListener('pointerdown', e => {
     gesture = { type: 'pen' };
   } else if (SHAPES[tool]) {
     draft = { id: uid(), type: SHAPES[tool], color: ink, lw: WIDTHS[widthIdx], x: p.x, y: p.y, w: 0, h: 0 };
+    if (fill) draft.fill = fill;
     gesture = { type: 'shape', sx: p.x, sy: p.y };
   } else if (tool === 'text') {
     // Se abre al soltar: si se abriera al presionar, el clic le quitaría el foco enseguida.
@@ -1587,7 +1620,7 @@ function setWidth(i) {
 }
 
 // El selector de color avisa en cada movimiento; una sola instantánea por apertura de la paleta.
-let pickerSession = { ink: false, bg: false };
+let pickerSession = { ink: false, bg: false, fill: false };
 
 function setInk(c, fromPicker) {
   ink = c;
@@ -1597,6 +1630,21 @@ function setInk(c, fromPicker) {
     if (!fromPicker || !pickerSession.ink) checkpoint();
     if (fromPicker) pickerSession.ink = true;
     for (const el of leaves) el.color = c;
+    changed();
+  }
+  paintColors();
+}
+
+// El relleno vale para las formas nuevas y para los rectángulos y óvalos seleccionados (también
+// dentro de grupos). c = null las deja sin relleno.
+function setFill(c, fromPicker) {
+  fill = c;
+  const shapes = [];
+  forEachLeaf(selection(), el => { if (isBox(el) && (el.fill || null) !== c) shapes.push(el); });
+  if (shapes.length) {
+    if (!fromPicker || !pickerSession.fill) checkpoint();
+    if (fromPicker) pickerSession.fill = true;
+    for (const el of shapes) if (c) el.fill = c; else delete el.fill;
     changed();
   }
   paintColors();
@@ -1624,6 +1672,13 @@ function paintColors() {
   $('bgCustom').value = board.bg;
   $('inkSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === shown)));
   $('bgSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === board.bg)));
+  // Con una forma seleccionada se muestra su relleno; si no, el de las formas nuevas.
+  const shownFill = el && isBox(el) ? el.fill || null : fill;
+  $('fillChip').classList.toggle('none', !shownFill);
+  $('fillChip').style.background = shownFill || '';
+  if (shownFill) $('fillCustom').value = shownFill;
+  $('noFill').setAttribute('aria-pressed', String(!shownFill));
+  $('fillSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === shownFill)));
   // El tamaño mostrado es el del texto que se escribe o el seleccionado; si no, el de los textos nuevos.
   const size = editing ? editing.size : el && el.type === 'text' ? el.size : textSize;
   const box = $('textSize');
@@ -1652,6 +1707,9 @@ function buildSwatches(box, colors, onPick) {
 }
 buildSwatches($('inkSwatches'), INK_SWATCHES, c => setInk(c));
 buildSwatches($('bgSwatches'), BG_SWATCHES, c => setBg(c));
+buildSwatches($('fillSwatches'), INK_SWATCHES, c => setFill(c));
+$('noFill').addEventListener('click', () => setFill(null));
+$('fillCustom').addEventListener('input', e => setFill(e.target.value, true));
 $('inkCustom').addEventListener('input', e => setInk(e.target.value, true));
 $('bgCustom').addEventListener('input', e => setBg(e.target.value, true));
 
@@ -1675,7 +1733,7 @@ document.querySelectorAll('[data-pop]').forEach(btn => btn.addEventListener('cli
   const pop = $(btn.dataset.pop);
   if (openPop === pop) { closePops(); return; }
   closePops();
-  pickerSession = { ink: false, bg: false };
+  pickerSession = { ink: false, bg: false, fill: false };
   pop.hidden = false;
   const r = btn.getBoundingClientRect();
   const left = Math.min(r.left, window.innerWidth - pop.offsetWidth - 8);
