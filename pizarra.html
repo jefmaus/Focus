@@ -316,6 +316,12 @@ dialog small { display: block; margin-top: 6px; color: var(--muted); }
     <button class="tb" id="textBigger" title="Texto más grande (Ctrl++)"><span class="aa big">A</span><small class="pm">+</small></button>
   </div>
 
+  <div class="group" role="group" aria-label="Alineación del texto">
+    <button class="tb" data-align="left" title="Alinear texto a la izquierda"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 10h10M4 14h16M4 18h10"/></svg></button>
+    <button class="tb" data-align="center" title="Centrar texto"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 10h10M4 14h16M7 18h10"/></svg></button>
+    <button class="tb" data-align="right" title="Alinear texto a la derecha"><svg viewBox="0 0 24 24"><path d="M4 6h16M10 10h10M4 14h16M10 18h10"/></svg></button>
+  </div>
+
   <div class="group" role="group" aria-label="Colores">
     <button class="tb" data-pop="inkPop" title="Color del trazo, las formas y el texto"><i class="chip" id="inkChip"></i><span class="label">Trazo</span></button>
     <button class="tb" data-pop="bgPop" title="Color de fondo de la pizarra"><i class="chip square" id="bgChip"></i><span class="label">Fondo</span></button>
@@ -401,6 +407,9 @@ const $ = id => document.getElementById(id);
 const WIDTHS = [2, 4, 8];          // grosor del lápiz y de las formas, en px
 const TEXT_SIZES = [12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 120, 160]; // px
 const LINE_H = 1.25;
+// En un texto, x es el punto de anclaje: su borde izquierdo, su centro o su borde derecho según la
+// alineación. Así el texto crece hacia el lado que corresponde y cada línea se alinea con las demás.
+const ALIGN_SHIFT = { left: 0, center: 0.5, right: 1 };
 const DEFAULT_BG = '#000000';
 const DEFAULT_INK = '#ffffff';
 const INK_SWATCHES = ['#ffffff', '#9e9e9e', '#000000', '#ff5252', '#ff9800', '#ffeb3b',
@@ -446,6 +455,7 @@ let tool = 'pen';
 let ink = DEFAULT_INK;
 let widthIdx = 1;
 let textSize = 32;
+let textAlign = 'left';
 let undoStack = [];
 let redoStack = [];
 let selectedId = null;
@@ -560,6 +570,7 @@ function drawElement(c, el) {
     c.fillStyle = el.color;
     c.font = fontOf(el.size);
     c.textBaseline = 'middle';
+    c.textAlign = el.align || 'left';
     textLines(el).forEach((line, i) => c.fillText(line, el.x, el.y + (i + 0.5) * el.size * LINE_H));
   }
 }
@@ -580,7 +591,9 @@ function bounds(el) {
     const m = el.lw / 2;
     return { x0: r.x - m, y0: r.y - m, x1: r.x + r.w + m, y1: r.y + r.h + m };
   }
-  return { x0: el.x, y0: el.y, x1: el.x + textWidth(el), y1: el.y + textLines(el).length * el.size * LINE_H };
+  const w = textWidth(el);
+  const x0 = el.x - w * ALIGN_SHIFT[el.align || 'left'];
+  return { x0, y0: el.y, x1: x0 + w, y1: el.y + textLines(el).length * el.size * LINE_H };
 }
 
 function allBounds(elements) {
@@ -760,8 +773,8 @@ const editor = $('textEditor');
 
 function startEdit(el, p) {
   editing = el
-    ? { id: el.id, x: el.x, y: el.y, size: el.size, color: el.color }
-    : { id: null, x: p.x, y: p.y - textSize * LINE_H / 2, size: textSize, color: ink };
+    ? { id: el.id, x: el.x, y: el.y, size: el.size, color: el.color, align: el.align || 'left' }
+    : { id: null, x: p.x, y: p.y - textSize * LINE_H / 2, size: textSize, color: ink, align: textAlign };
   selectedId = null;
   editor.value = el ? el.text : '';
   editor.style.lineHeight = String(LINE_H);
@@ -778,7 +791,8 @@ function startEdit(el, p) {
 
 function placeEditor() {
   if (!editing) return;
-  editor.style.left = `${editing.x + view.x}px`;
+  const w = editor.offsetWidth || 0;
+  editor.style.left = `${editing.x - w * ALIGN_SHIFT[editing.align] + view.x}px`;
   editor.style.top = `${editing.y + view.y}px`;
 }
 
@@ -789,7 +803,12 @@ function sizeEditor() {
   const lines = editor.value.split('\n');
   const w = Math.max(...lines.map(l => measurer.measureText(l).width));
   editor.style.width = `${Math.ceil(w + editing.size)}px`;
-  editor.style.height = `${Math.ceil(lines.length * editing.size * LINE_H)}px`;
+  editor.style.height = `${Math.ceil(lines.length * editing.size * LINE_H) + 2}px`;
+  editor.style.textAlign = editing.align;
+  placeEditor();
+  // El campo ya mide todo el texto: si se desplazó al crecer, ocultaría la primera línea.
+  editor.scrollTop = 0;
+  editor.scrollLeft = 0;
 }
 
 function commitText() {
@@ -807,10 +826,12 @@ function commitText() {
       changed();
       return;
     }
-    if (el && (text !== el.text || ed.size !== el.size)) {
+    if (el && (text !== el.text || ed.size !== el.size || ed.align !== (el.align || 'left') || ed.x !== el.x)) {
       checkpoint();
       el.text = text;
       el.size = ed.size;
+      el.align = ed.align;
+      el.x = ed.x;
       textJustWritten(el);
       changed();
       return;
@@ -818,7 +839,7 @@ function commitText() {
     if (el) textJustWritten(el);
   } else if (text.trim()) {
     checkpoint();
-    const el = { id: uid(), type: 'text', x: ed.x, y: ed.y, size: ed.size, color: ed.color, text };
+    const el = { id: uid(), type: 'text', x: ed.x, y: ed.y, size: ed.size, color: ed.color, align: ed.align, text };
     board.elements.push(el);
     textJustWritten(el);
     changed();
@@ -855,6 +876,38 @@ function stepTextSize(dir) {
   const next = dir > 0 ? TEXT_SIZES.find(s => s > current) : [...TEXT_SIZES].reverse().find(s => s < current);
   if (next) setTextSize(next);
 }
+
+// Cambiar la alineación no mueve el texto: su borde izquierdo queda donde estaba.
+function realign(t, align, width) {
+  t.x += width * (ALIGN_SHIFT[align] - ALIGN_SHIFT[t.align || 'left']);
+  t.align = align;
+}
+
+function setTextAlign(align) {
+  textAlign = align;
+  try { localStorage.setItem('pizarra.textAlign', align); } catch (e) { /* sin preferencia guardada */ }
+  if (editing) {
+    if (editing.align !== align) {
+      measurer.font = fontOf(editing.size);
+      const w = Math.max(...editor.value.split('\n').map(l => measurer.measureText(l).width));
+      realign(editing, align, w);
+      sizeEditor();
+    }
+  } else {
+    const el = selected();
+    if (el && el.type === 'text' && (el.align || 'left') !== align) {
+      checkpoint();
+      realign(el, align, textWidth(el));
+      changed();
+    }
+  }
+  paintColors();
+}
+
+document.querySelectorAll('[data-align]').forEach(b => {
+  b.addEventListener('mousedown', e => e.preventDefault()); // no le quita el foco al texto en edición
+  b.addEventListener('click', () => setTextAlign(b.dataset.align));
+});
 
 for (const s of TEXT_SIZES) $('textSize').add(new Option(`${s} px`, String(s)));
 $('textSize').addEventListener('change', e => setTextSize(Number(e.target.value)));
@@ -1103,6 +1156,8 @@ function paintColors() {
   box.value = String(size);
   $('textSmaller').disabled = size <= TEXT_SIZES[0];
   $('textBigger').disabled = size >= TEXT_SIZES[TEXT_SIZES.length - 1];
+  const align = editing ? editing.align : el && el.type === 'text' ? el.align || 'left' : textAlign;
+  document.querySelectorAll('[data-align]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.align === align)));
 }
 
 function buildSwatches(box, colors, onPick) {
@@ -1565,6 +1620,8 @@ window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
   setTool(tool);
   setWidth(1);
   try { textSize = Number(localStorage.getItem('pizarra.textSize')) || 32; } catch (e) { textSize = 32; }
+  try { textAlign = localStorage.getItem('pizarra.textAlign') || 'left'; } catch (e) { textAlign = 'left'; }
+  if (!(textAlign in ALIGN_SHIFT)) textAlign = 'left';
   try {
     db = await openDb();
     let last = null;

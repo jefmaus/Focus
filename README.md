@@ -286,6 +286,7 @@ Para agregar una herramienta, añade una llamada a `tool({ ... })` en el script 
 - **Mover y editar:** con **Seleccionar** arrastras cualquier trazo, forma o texto; `Supr` lo borra y doble clic sobre un texto lo edita. Con un elemento seleccionado, el color y el grosor lo cambian a él.
 - **Texto:** clic donde quieras escribir. `Ctrl+Enter` o clic fuera lo confirma; `Esc` lo cancela. Al confirmarlo queda seleccionado, para cambiarle el tamaño o el color enseguida.
 - **Tamaño del texto:** la lista de tamaños (de 12 a 160 px) y los botones **A−** y **A+** (o `Ctrl+−` y `Ctrl++`) cambian el texto que estás escribiendo, sin perder el foco, o el texto seleccionado. Sin texto, fijan el tamaño de los textos nuevos y se recuerda para la próxima vez.
+- **Alinear el texto:** izquierda, centro o derecha, para el texto que escribes, el seleccionado o los nuevos. En un texto de varias líneas, cada línea se alinea con las demás; el texto no se mueve de sitio al cambiarla. Un texto nuevo crece hacia el lado que corresponde desde donde hiciste clic.
 - **Colores:** **Trazo** y **Fondo** tienen una paleta y **Otro color…** para elegir cualquiera. Si la tinta o lo ya dibujado quedaría invisible sobre el fondo nuevo, pasa solo a blanco o negro.
 - **Deshacer y rehacer:** `Ctrl+Z` y `Ctrl+Y` (o `Ctrl+Mayús+Z`). **Limpiar** también se puede deshacer.
 - **Desplazarse:** `Espacio` + arrastrar, o arrastrar con la rueda del ratón. **Volver al inicio** regresa la vista.
