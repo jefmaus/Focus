@@ -1,0 +1,1498 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pizarra</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f5f1;
+  --surface: #ffffff;
+  --surface-2: #eeece6;
+  --line: #dcd9d0;
+  --text: #1e1f1c;
+  --muted: #6a6b64;
+  --accent: #2f6b4f;
+  --accent-soft: #d9ebe1;
+  --on-accent: #ffffff;
+  --danger: #bb2d24;
+  --shadow: 0 8px 28px rgba(0, 0, 0, .18);
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a;
+    --surface: #1d2024;
+    --surface-2: #272b30;
+    --line: #363b41;
+    --text: #eceded;
+    --muted: #9ba0a6;
+    --accent: #6fcf9f;
+    --accent-soft: #1d3a2c;
+    --on-accent: #0b2216;
+    --danger: #ff7b6e;
+    --shadow: 0 8px 28px rgba(0, 0, 0, .5);
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 var(--font);
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; }
+svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* ---------- Barra ---------- */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: none;
+}
+.group { display: flex; align-items: center; gap: 2px; padding-right: 6px; margin-right: 2px; border-right: 1px solid var(--line); flex: none; }
+.group:last-child { border-right: 0; padding-right: 0; margin-right: 0; }
+.spacer { flex: 1; }
+.tb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tb:hover { background: var(--surface-2); }
+.tb[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.tb:disabled { opacity: .35; cursor: default; background: transparent; }
+.tb:focus-visible, .swatch:focus-visible, .name:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tb.primary { background: var(--accent); color: var(--on-accent); }
+.tb.primary:hover { filter: brightness(1.08); }
+.name {
+  max-width: 220px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+}
+.name:hover { border-color: var(--line); }
+.dot { display: block; border-radius: 50%; background: currentColor; }
+.chip { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); box-shadow: inset 0 0 0 1px rgba(127, 127, 127, .35); }
+.chip.square { border-radius: 4px; }
+
+/* ---------- Ventanas emergentes ---------- */
+.pop {
+  position: fixed;
+  z-index: 20;
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+.pop h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.swatches { display: grid; grid-template-columns: repeat(6, 28px); gap: 6px; }
+.swatch {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(127, 127, 127, .45);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.swatch[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+}
+.custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.custom input { width: 36px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+.menu { display: flex; flex-direction: column; min-width: 220px; padding: 4px; }
+.menu button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.menu button:hover { background: var(--surface-2); }
+.menu small { color: var(--muted); }
+
+/* ---------- Lienzo ---------- */
+#stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+#board { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+#textEditor {
+  position: absolute;
+  z-index: 5;
+  min-width: 60px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 1px dashed rgba(127, 170, 255, .9);
+  outline-offset: 4px;
+  background: transparent;
+  font-family: var(--font);
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+}
+#recenter {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 4;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.hint {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, .18);
+  color: rgba(200, 200, 200, .8);
+  font-size: 13px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* ---------- Historial ---------- */
+#drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  width: min(360px, 100vw);
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+#drawer header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+#drawer h2 { margin: 0; font-size: 16px; }
+#boardList { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+.item { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); }
+.item.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.item .open { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; }
+.item img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: #000; }
+.item .meta { display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 10px; }
+.item .meta div { flex: 1; min-width: 0; }
+.item b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item small { color: var(--muted); }
+.empty { padding: 30px 10px; color: var(--muted); text-align: center; }
+
+/* ---------- Diálogos y avisos ---------- */
+dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+dialog::backdrop { background: rgba(0, 0, 0, .4); }
+dialog h2 { margin: 0 0 12px; font-size: 17px; }
+dialog p { margin: 0 0 12px; color: var(--muted); }
+dialog input[type="text"] {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+dialog input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+dialog small { display: block; margin-top: 6px; color: var(--muted); }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.btn { padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.btn.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.btn.danger { border-color: var(--danger); background: var(--danger); color: #fff; }
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 30;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: var(--shadow);
+}
+/* En anchos medianos (la pizarra dentro del lanzador) los botones quedan solo con ícono. */
+@media (max-width: 1100px) {
+  .tb:not(.primary) .label { display: none; }
+  .name { max-width: 160px; }
+}
+@media (max-width: 640px) {
+  .tb .label { display: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <button class="name" id="nameBtn" title="Cambiar el nombre de la pizarra"><span id="nameText">Pizarra</span></button>
+
+  <div class="group" role="group" aria-label="Herramientas">
+    <button class="tb" data-tool="select" title="Seleccionar y mover (V)"><svg viewBox="0 0 24 24"><path d="M5 3l13 7.5-5.500 1.500L10 18z"/><path d="M13 12l5 6"/></svg></button>
+    <button class="tb" data-tool="pen" title="Lápiz (P)"><svg viewBox="0 0 24 24"><path d="M4 20l1.200-4.200L16 5l3 3L8.200 18.800z"/><path d="M14 7l3 3"/></svg></button>
+    <button class="tb" data-tool="rect" title="Rectángulo (R). Con Mayús queda cuadrado"><svg viewBox="0 0 24 24"><rect x="3" y="6.500" width="18" height="11" rx="1"/></svg></button>
+    <button class="tb" data-tool="square" title="Cuadrado (C)"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></button>
+    <button class="tb" data-tool="text" title="Texto (T)"><svg viewBox="0 0 24 24"><path d="M5 7V4.500h14V7M12 4.500v15M9 19.500h6"/></svg></button>
+    <button class="tb" data-tool="erase" title="Borrador: borra lo que toques (E)"><svg viewBox="0 0 24 24"><path d="M15.500 4.500l4 4L10 18H6l-2-2z"/><path d="M10.500 9.500l4 4M13 19.500h7"/></svg></button>
+  </div>
+
+  <div class="group" role="group" aria-label="Grosor">
+    <button class="tb" data-width="0" title="Fino"><i class="dot" style="width:4px;height:4px"></i></button>
+    <button class="tb" data-width="1" title="Medio"><i class="dot" style="width:8px;height:8px"></i></button>
+    <button class="tb" data-width="2" title="Grueso"><i class="dot" style="width:13px;height:13px"></i></button>
+  </div>
+
+  <div class="group" role="group" aria-label="Colores">
+    <button class="tb" data-pop="inkPop" title="Color del trazo, las formas y el texto"><i class="chip" id="inkChip"></i><span class="label">Trazo</span></button>
+    <button class="tb" data-pop="bgPop" title="Color de fondo de la pizarra"><i class="chip square" id="bgChip"></i><span class="label">Fondo</span></button>
+  </div>
+
+  <div class="group" role="group" aria-label="Edición">
+    <button class="tb" id="undoBtn" title="Deshacer (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.500a5.500 5.500 0 010 11H11"/></svg></button>
+    <button class="tb" id="redoBtn" title="Rehacer (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.500a5.500 5.500 0 000 11H13"/></svg></button>
+    <button class="tb" id="clearBtn" title="Limpiar la pizarra (se puede deshacer)"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+  </div>
+
+  <span class="spacer"></span>
+
+  <div class="group" role="group" aria-label="Archivo">
+    <button class="tb" id="newBtn" title="Empezar una pizarra nueva"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span class="label">Nueva</span></button>
+    <button class="tb primary" id="saveBtn" title="Guardar en el historial (Ctrl+S)"><svg viewBox="0 0 24 24"><path d="M5 3.500h11l3 3V20.500H5z"/><path d="M8 3.500V8h7.500V3.500M8 20.500v-6.500h8v6.500"/></svg><span class="label">Guardar</span></button>
+    <button class="tb" data-pop="exportPop" title="Exportar como imagen"><svg viewBox="0 0 24 24"><path d="M12 3.500v11M7.500 10l4.500 4.500 4.500-4.500M5 20h14"/></svg><span class="label">Exportar</span></button>
+    <button class="tb" id="historyBtn" title="Pizarras guardadas"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="1.500"/><path d="M8 20.500h8M12 17v3.500"/></svg><span class="label">Pizarras</span></button>
+  </div>
+</header>
+
+<main id="stage">
+  <canvas id="board"></canvas>
+  <textarea id="textEditor" hidden spellcheck="false" rows="1"></textarea>
+  <div class="hint" id="hint">Dibuja con el lápiz · Espacio + arrastrar para desplazarte</div>
+  <button id="recenter" hidden>Volver al inicio</button>
+</main>
+
+<div class="pop" id="inkPop" hidden>
+  <h3>Trazo y texto</h3>
+  <div class="swatches" id="inkSwatches"></div>
+  <label class="custom"><input type="color" id="inkCustom"> Otro color…</label>
+</div>
+<div class="pop" id="bgPop" hidden>
+  <h3>Fondo</h3>
+  <div class="swatches" id="bgSwatches"></div>
+  <label class="custom"><input type="color" id="bgCustom"> Otro color…</label>
+</div>
+<div class="pop menu" id="exportPop" hidden>
+  <button data-export="jpg"><b>JPG</b><small>Calidad 90 %. Archivo liviano para compartir.</small></button>
+  <button data-export="png"><b>PNG</b><small>Sin pérdida. Texto y líneas más nítidos.</small></button>
+</div>
+
+<aside id="drawer" hidden>
+  <header>
+    <h2>Pizarras</h2>
+    <button class="tb" id="drawerClose" title="Cerrar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </header>
+  <div id="boardList"></div>
+</aside>
+
+<dialog id="nameDlg">
+  <form method="dialog">
+    <h2 id="nameDlgTitle">Guardar pizarra</h2>
+    <input type="text" id="nameInput" maxlength="120" autocomplete="off" aria-label="Nombre">
+    <small id="nameHint">Déjalo vacío para usar el nombre automático.</small>
+    <div class="actions">
+      <button class="btn" type="button" data-close>Cancelar</button>
+      <button class="btn primary" value="ok" id="nameOk">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirmDlg">
+  <form method="dialog">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmText"></p>
+    <div class="actions">
+      <button class="btn" type="button" data-close>Cancelar</button>
+      <button class="btn danger" value="ok" id="confirmOk">Eliminar</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" hidden></div>
+
+<script>
+'use strict';
+
+/* ---------- Constantes ---------- */
+
+const $ = id => document.getElementById(id);
+const WIDTHS = [2, 4, 8];          // grosor del lápiz y de las formas, en px
+const TEXT_SIZES = [20, 32, 48];   // tamaño del texto para cada grosor
+const LINE_H = 1.25;
+const DEFAULT_BG = '#000000';
+const DEFAULT_INK = '#ffffff';
+const INK_SWATCHES = ['#ffffff', '#9e9e9e', '#000000', '#ff5252', '#ff9800', '#ffeb3b',
+  '#4caf50', '#00bcd4', '#2196f3', '#3f51b5', '#9c27b0', '#ff80ab'];
+const BG_SWATCHES = ['#000000', '#1e1e1e', '#3a3a3a', '#1f3a2e', '#0f1b33', '#2a1b3d',
+  '#ffffff', '#f5f0e1', '#fff8c4', '#e3f2fd', '#e8f5e9', '#fde7ef'];
+const UNDO_LIMIT = 200;
+
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const fontOf = size => `${size}px "Segoe UI", system-ui, -apple-system, sans-serif`;
+
+function autoName(time) {
+  const d = new Date(time);
+  const day = d.toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' }).replace(/\./g, '');
+  const hour = d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return `Pizarra ${day} ${hour}`;
+}
+
+function luminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * ch(n >> 16 & 255) + 0.7152 * ch(n >> 8 & 255) + 0.0722 * ch(n & 255);
+}
+function contrast(a, b) {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+/* ---------- Estado ----------
+   Una pizarra guarda sus elementos como vectores, así se pueden mover, deshacer y exportar a
+   cualquier tamaño. Las coordenadas son píxeles de la pizarra; la vista puede desplazarse.
+   - stroke: { pts: [x, y, f, …] } donde f multiplica el grosor (presión del lápiz).
+   - rect:   { x, y, w, h }.
+   - text:   { x, y, text, size }. */
+
+function newBoard() {
+  const now = Date.now();
+  return { id: uid(), name: autoName(now), named: false, kept: false, bg: DEFAULT_BG, elements: [], created: now, updated: now };
+}
+
+let board = newBoard();
+let tool = 'pen';
+let ink = DEFAULT_INK;
+let widthIdx = 1;
+let undoStack = [];
+let redoStack = [];
+let selectedId = null;
+let draft = null;     // elemento que se está dibujando
+let gesture = null;   // arrastre en curso
+let editing = null;   // texto que se está escribiendo
+let spaceDown = false;
+const view = { x: 0, y: 0 };
+
+/* ---------- Suavizado del trazo ----------
+   Igual que en la Firma a mano de la Navaja: el trazo se vuelve a muestrear a pasos iguales y pasa
+   por un filtro gaussiano que quita el temblor fino del pulso. Cerca de los extremos el filtro se
+   estrecha, así el principio y el final quedan donde se pusieron. El nivel es bajo a propósito:
+   corrige el pulso sin cambiar la letra de quien escribe. */
+
+const SMOOTH_LEVEL = 4;
+const SMOOTH_STEP = 1.5;   // px entre muestras
+const SMOOTH_PX = 1.2;     // ancho del filtro por nivel, en px
+
+function smoothStroke(s, level = SMOOTH_LEVEL) {
+  if (!level || s.length < 9) return s.slice();
+  const P = [s[0], s[1], s[2]];
+  let carry = 0;
+  for (let i = 3; i < s.length; i += 3) {
+    const ax = s[i - 3];
+    const ay = s[i - 2];
+    const af = s[i - 1];
+    const dx = s[i] - ax;
+    const dy = s[i + 1] - ay;
+    const df = s[i + 2] - af;
+    const len = Math.hypot(dx, dy);
+    if (!len) continue;
+    let t = SMOOTH_STEP - carry;
+    for (; t <= len; t += SMOOTH_STEP) P.push(ax + dx * t / len, ay + dy * t / len, af + df * t / len);
+    carry = len - (t - SMOOTH_STEP);
+  }
+  if (carry > 1e-9) P.push(s[s.length - 3], s[s.length - 2], s[s.length - 1]);
+  const n = P.length / 3;
+  if (n < 3) return s.slice();
+  const sigma = level * SMOOTH_PX / SMOOTH_STEP;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (i % 2 && i !== n - 1) continue;
+    const sg = Math.min(sigma, Math.min(i, n - 1 - i) / 2);
+    if (sg < 0.3) { out.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); continue; }
+    const r = Math.ceil(sg * 3);
+    let x = 0; let y = 0; let f = 0; let sum = 0;
+    for (let k = Math.max(0, i - r); k <= Math.min(n - 1, i + r); k++) {
+      const w = Math.exp(-((k - i) ** 2) / (2 * sg * sg));
+      x += P[k * 3] * w;
+      y += P[k * 3 + 1] * w;
+      f += P[k * 3 + 2] * w;
+      sum += w;
+    }
+    out.push(x / sum, y / sum, f / sum);
+  }
+  return out;
+}
+
+/* ---------- Dibujo ---------- */
+
+const canvas = $('board');
+const g = canvas.getContext('2d');
+const measurer = document.createElement('canvas').getContext('2d');
+let cssW = 0;
+let cssH = 0;
+
+function drawStroke(c, s, width, color) {
+  c.fillStyle = color;
+  c.strokeStyle = color;
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  const n = s.length / 3;
+  if (n === 1) {
+    c.beginPath();
+    c.arc(s[0], s[1], Math.max(0.5, s[2] * width / 2), 0, Math.PI * 2);
+    c.fill();
+    return;
+  }
+  // Curvas entre los puntos medios: cada punto hace de control y el trazo sale suave.
+  let sx = s[0];
+  let sy = s[1];
+  for (let i = 1; i < n; i++) {
+    const ex = i < n - 1 ? (s[i * 3] + s[i * 3 + 3]) / 2 : s[i * 3];
+    const ey = i < n - 1 ? (s[i * 3 + 1] + s[i * 3 + 4]) / 2 : s[i * 3 + 1];
+    c.beginPath();
+    c.moveTo(sx, sy);
+    c.quadraticCurveTo(s[i * 3], s[i * 3 + 1], ex, ey);
+    c.lineWidth = Math.max(0.5, s[i * 3 + 2] * width);
+    c.stroke();
+    sx = ex;
+    sy = ey;
+  }
+}
+
+function textLines(el) { return el.text.split('\n'); }
+
+function textWidth(el) {
+  measurer.font = fontOf(el.size);
+  return Math.max(...textLines(el).map(l => measurer.measureText(l).width), el.size * 0.3);
+}
+
+function drawElement(c, el) {
+  if (el.type === 'stroke') {
+    drawStroke(c, el.live ? smoothStroke(el.pts) : el.pts, el.lw, el.color);
+  } else if (el.type === 'rect') {
+    c.strokeStyle = el.color;
+    c.lineWidth = el.lw;
+    c.lineJoin = 'miter';
+    c.strokeRect(el.x, el.y, el.w, el.h);
+  } else if (el.type === 'text') {
+    c.fillStyle = el.color;
+    c.font = fontOf(el.size);
+    c.textBaseline = 'middle';
+    textLines(el).forEach((line, i) => c.fillText(line, el.x, el.y + (i + 0.5) * el.size * LINE_H));
+  }
+}
+
+function bounds(el) {
+  if (el.type === 'stroke') {
+    let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity; let f = 0;
+    for (let i = 0; i < el.pts.length; i += 3) {
+      x0 = Math.min(x0, el.pts[i]); x1 = Math.max(x1, el.pts[i]);
+      y0 = Math.min(y0, el.pts[i + 1]); y1 = Math.max(y1, el.pts[i + 1]);
+      f = Math.max(f, el.pts[i + 2]);
+    }
+    const m = f * el.lw / 2;
+    return { x0: x0 - m, y0: y0 - m, x1: x1 + m, y1: y1 + m };
+  }
+  if (el.type === 'rect') {
+    const r = normRect(el);
+    const m = el.lw / 2;
+    return { x0: r.x - m, y0: r.y - m, x1: r.x + r.w + m, y1: r.y + r.h + m };
+  }
+  return { x0: el.x, y0: el.y, x1: el.x + textWidth(el), y1: el.y + textLines(el).length * el.size * LINE_H };
+}
+
+function allBounds(elements) {
+  if (!elements.length) return null;
+  const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  for (const el of elements) {
+    const e = bounds(el);
+    b.x0 = Math.min(b.x0, e.x0); b.y0 = Math.min(b.y0, e.y0);
+    b.x1 = Math.max(b.x1, e.x1); b.y1 = Math.max(b.y1, e.y1);
+  }
+  return b;
+}
+
+function normRect(r) {
+  return { x: Math.min(r.x, r.x + r.w), y: Math.min(r.y, r.y + r.h), w: Math.abs(r.w), h: Math.abs(r.h) };
+}
+
+let frame = 0;
+function render() {
+  if (!frame) frame = requestAnimationFrame(paint);
+}
+
+function paint() {
+  frame = 0;
+  const dpr = window.devicePixelRatio || 1;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = board.bg;
+  g.fillRect(0, 0, cssW, cssH);
+  g.translate(view.x, view.y);
+  for (const el of board.elements) {
+    if (editing && el.id === editing.id) continue;
+    drawElement(g, el);
+  }
+  if (draft) drawElement(g, draft);
+  const sel = selectedId && board.elements.find(el => el.id === selectedId);
+  if (sel) {
+    const b = bounds(sel);
+    g.save();
+    g.strokeStyle = luminance(board.bg) > 0.4 ? '#1a73e8' : '#5aa9ff';
+    g.lineWidth = 1.5;
+    g.setLineDash([6, 4]);
+    g.strokeRect(b.x0 - 6, b.y0 - 6, b.x1 - b.x0 + 12, b.y1 - b.y0 + 12);
+    g.restore();
+  }
+  $('recenter').hidden = !view.x && !view.y;
+  $('hint').hidden = board.elements.length > 0 || !!draft || !!editing;
+}
+
+function sizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  cssW = canvas.clientWidth;
+  cssH = canvas.clientHeight;
+  canvas.width = Math.max(1, Math.round(cssW * dpr));
+  canvas.height = Math.max(1, Math.round(cssH * dpr));
+  paint();
+}
+new ResizeObserver(sizeCanvas).observe($('stage'));
+
+/* ---------- Deshacer y rehacer ---------- */
+
+const snapshot = () => JSON.stringify({ bg: board.bg, elements: board.elements });
+
+function checkpoint() {
+  undoStack.push(snapshot());
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  redoStack = [];
+  paintUndo();
+}
+
+function restore(s) {
+  const d = JSON.parse(s);
+  board.bg = d.bg;
+  board.elements = d.elements;
+  selectedId = null;
+  paintColors();
+  changed();
+}
+
+function undo() {
+  if (!undoStack.length) return;
+  redoStack.push(snapshot());
+  restore(undoStack.pop());
+  paintUndo();
+}
+
+function redo() {
+  if (!redoStack.length) return;
+  undoStack.push(snapshot());
+  restore(redoStack.pop());
+  paintUndo();
+}
+
+function paintUndo() {
+  $('undoBtn').disabled = !undoStack.length;
+  $('redoBtn').disabled = !redoStack.length;
+  $('clearBtn').disabled = !board.elements.length;
+}
+
+function resetHistory() {
+  undoStack = [];
+  redoStack = [];
+  paintUndo();
+}
+
+function changed() {
+  board.updated = Date.now();
+  paintUndo();
+  scheduleSave();
+  render();
+}
+
+/* ---------- Selección y edición de elementos ---------- */
+
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
+
+// Toque sobre la tinta: la línea del trazo, el borde del rectángulo o la caja del texto.
+function hitInk(el, x, y, tol) {
+  const b = bounds(el);
+  if (x < b.x0 - tol || x > b.x1 + tol || y < b.y0 - tol || y > b.y1 + tol) return false;
+  if (el.type === 'text') return true;
+  if (el.type === 'rect') {
+    const r = normRect(el);
+    const m = el.lw / 2 + tol;
+    const inner = x > r.x + m && x < r.x + r.w - m && y > r.y + m && y < r.y + r.h - m;
+    return !inner;
+  }
+  const s = el.pts;
+  if (s.length === 3) return Math.hypot(x - s[0], y - s[1]) <= s[2] * el.lw / 2 + tol;
+  for (let i = 3; i < s.length; i += 3) {
+    if (distToSegment(x, y, s[i - 3], s[i - 2], s[i], s[i + 1]) <= Math.max(s[i - 1], s[i + 2]) * el.lw / 2 + tol) return true;
+  }
+  return false;
+}
+
+// Primero lo que está justo bajo el puntero; si no hay nada, el interior de un rectángulo.
+function pick(x, y, tol = 6) {
+  const els = board.elements;
+  for (let i = els.length - 1; i >= 0; i--) if (hitInk(els[i], x, y, tol)) return els[i];
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i];
+    if (el.type !== 'rect') continue;
+    const r = normRect(el);
+    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return el;
+  }
+  return null;
+}
+
+function moveElement(el, dx, dy) {
+  if (el.type === 'stroke') {
+    for (let i = 0; i < el.pts.length; i += 3) { el.pts[i] += dx; el.pts[i + 1] += dy; }
+  } else {
+    el.x += dx;
+    el.y += dy;
+  }
+}
+
+const selected = () => (selectedId ? board.elements.find(el => el.id === selectedId) : null);
+
+function deleteSelected() {
+  const el = selected();
+  if (!el) return;
+  checkpoint();
+  board.elements = board.elements.filter(e => e !== el);
+  selectedId = null;
+  changed();
+}
+
+/* ---------- Texto ---------- */
+
+const editor = $('textEditor');
+
+function startEdit(el, p) {
+  editing = el
+    ? { id: el.id, x: el.x, y: el.y, size: el.size, color: el.color }
+    : { id: null, x: p.x, y: p.y - TEXT_SIZES[widthIdx] * LINE_H / 2, size: TEXT_SIZES[widthIdx], color: ink };
+  editor.value = el ? el.text : '';
+  editor.style.font = fontOf(editing.size);
+  editor.style.lineHeight = String(LINE_H);
+  editor.style.color = editing.color;
+  editor.style.caretColor = editing.color;
+  placeEditor();
+  editor.hidden = false;
+  sizeEditor();
+  render();
+  // El clic que abrió el texto todavía no terminó: el foco se da después para no perderlo.
+  setTimeout(() => { editor.focus(); if (el) editor.select(); }, 0);
+}
+
+function placeEditor() {
+  if (!editing) return;
+  editor.style.left = `${editing.x + view.x}px`;
+  editor.style.top = `${editing.y + view.y}px`;
+}
+
+function sizeEditor() {
+  measurer.font = fontOf(editing.size);
+  const lines = editor.value.split('\n');
+  const w = Math.max(...lines.map(l => measurer.measureText(l).width));
+  editor.style.width = `${Math.ceil(w + editing.size)}px`;
+  editor.style.height = `${Math.ceil(lines.length * editing.size * LINE_H)}px`;
+}
+
+function commitText() {
+  if (!editing) return;
+  const ed = editing;
+  editing = null;
+  editor.hidden = true;
+  const text = editor.value.replace(/\s+$/, '');
+  if (ed.id) {
+    const el = board.elements.find(e => e.id === ed.id);
+    if (el && !text.trim()) {
+      checkpoint();
+      board.elements = board.elements.filter(e => e !== el);
+      if (selectedId === el.id) selectedId = null;
+      changed();
+      return;
+    }
+    if (el && text !== el.text) {
+      checkpoint();
+      el.text = text;
+      changed();
+      return;
+    }
+  } else if (text.trim()) {
+    checkpoint();
+    board.elements.push({ id: uid(), type: 'text', x: ed.x, y: ed.y, size: ed.size, color: ed.color, text });
+    changed();
+    return;
+  }
+  render();
+}
+
+function cancelText() {
+  editing = null;
+  editor.hidden = true;
+  render();
+}
+
+editor.addEventListener('input', sizeEditor);
+editor.addEventListener('blur', commitText);
+editor.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { e.preventDefault(); cancelText(); }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commitText(); }
+});
+
+/* ---------- Puntero ---------- */
+
+const point = e => {
+  const r = canvas.getBoundingClientRect();
+  return { x: e.clientX - r.left - view.x, y: e.clientY - r.top - view.y };
+};
+// El lápiz digital aporta presión; el ratón y el dedo trazan con el grosor elegido.
+const force = e => (e.pointerType === 'pen' && e.pressure > 0 ? 0.4 + e.pressure * 1.2 : 1);
+const round2 = v => Math.round(v * 100) / 100;
+
+canvas.addEventListener('pointerdown', e => {
+  closePops();
+  if (editing) { commitText(); return; }
+  if (e.button === 1 || (e.button === 0 && spaceDown)) {
+    e.preventDefault();
+    gesture = { type: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
+    canvas.setPointerCapture(e.pointerId);
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+  if (e.button !== 0) return;
+  const p = point(e);
+  canvas.setPointerCapture(e.pointerId);
+
+  if (tool === 'pen') {
+    draft = { id: uid(), type: 'stroke', color: ink, lw: WIDTHS[widthIdx], pts: [p.x, p.y, force(e)], live: true };
+    gesture = { type: 'pen' };
+  } else if (tool === 'rect' || tool === 'square') {
+    draft = { id: uid(), type: 'rect', color: ink, lw: WIDTHS[widthIdx], x: p.x, y: p.y, w: 0, h: 0 };
+    gesture = { type: 'rect', sx: p.x, sy: p.y };
+  } else if (tool === 'text') {
+    // Se abre al soltar: si se abriera al presionar, el clic le quitaría el foco enseguida.
+    e.preventDefault();
+    gesture = { type: 'text', p };
+  } else if (tool === 'erase') {
+    gesture = { type: 'erase', done: false };
+    eraseAt(p);
+  } else if (tool === 'select') {
+    const el = pick(p.x, p.y);
+    selectedId = el ? el.id : null;
+    if (el) gesture = { type: 'move', id: el.id, lx: p.x, ly: p.y, moved: false };
+    paintColors();
+    render();
+  }
+});
+
+canvas.addEventListener('pointermove', e => {
+  if (!gesture) {
+    if (tool === 'select' && !spaceDown) canvas.style.cursor = pick(...Object.values(point(e))) ? 'move' : 'default';
+    return;
+  }
+  if (gesture.type === 'pan') {
+    view.x = gesture.vx + e.clientX - gesture.sx;
+    view.y = gesture.vy + e.clientY - gesture.sy;
+    render();
+    return;
+  }
+  const p = point(e);
+  if (gesture.type === 'pen') {
+    const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+    for (const ev of events.length ? events : [e]) {
+      const q = point(ev);
+      const s = draft.pts;
+      if (Math.hypot(q.x - s[s.length - 3], q.y - s[s.length - 2]) < 0.5) continue;
+      s.push(q.x, q.y, force(ev));
+    }
+    render();
+  } else if (gesture.type === 'rect') {
+    let w = p.x - gesture.sx;
+    let h = p.y - gesture.sy;
+    if (tool === 'square' || e.shiftKey) {
+      const side = Math.max(Math.abs(w), Math.abs(h));
+      w = Math.sign(w || 1) * side;
+      h = Math.sign(h || 1) * side;
+    }
+    draft.w = w;
+    draft.h = h;
+    render();
+  } else if (gesture.type === 'erase') {
+    eraseAt(p);
+  } else if (gesture.type === 'move') {
+    const el = board.elements.find(x => x.id === gesture.id);
+    if (!el) return;
+    const dx = p.x - gesture.lx;
+    const dy = p.y - gesture.ly;
+    if (!dx && !dy) return;
+    if (!gesture.moved) { checkpoint(); gesture.moved = true; }
+    moveElement(el, dx, dy);
+    gesture.lx = p.x;
+    gesture.ly = p.y;
+    render();
+  }
+});
+
+function endGesture() {
+  if (!gesture) return;
+  const gs = gesture;
+  gesture = null;
+  if (gs.type === 'pan') { paintCursor(); return; }
+  if (gs.type === 'text') {
+    const hit = pick(gs.p.x, gs.p.y, 2);
+    startEdit(hit && hit.type === 'text' ? hit : null, gs.p);
+    return;
+  }
+  if (gs.type === 'pen' && draft) {
+    const el = draft;
+    draft = null;
+    delete el.live;
+    el.pts = smoothStroke(el.pts).map(round2);
+    checkpoint();
+    board.elements.push(el);
+    changed();
+  } else if (gs.type === 'rect' && draft) {
+    const el = draft;
+    draft = null;
+    if (Math.abs(el.w) < 3 && Math.abs(el.h) < 3) { render(); return; }
+    Object.assign(el, normRect(el));
+    checkpoint();
+    board.elements.push(el);
+    changed();
+  } else if (gs.type === 'move' && gs.moved) {
+    changed();
+  }
+}
+canvas.addEventListener('pointerup', endGesture);
+canvas.addEventListener('pointercancel', endGesture);
+canvas.addEventListener('lostpointercapture', endGesture);
+
+canvas.addEventListener('dblclick', e => {
+  if (tool !== 'select') return;
+  const p = point(e);
+  const el = pick(p.x, p.y);
+  if (el && el.type === 'text') startEdit(el);
+});
+
+function eraseAt(p) {
+  const els = board.elements;
+  for (let i = els.length - 1; i >= 0; i--) {
+    if (!hitInk(els[i], p.x, p.y, 8)) continue;
+    if (!gesture.done) { checkpoint(); gesture.done = true; }
+    if (selectedId === els[i].id) selectedId = null;
+    els.splice(i, 1);
+    changed();
+    return;
+  }
+}
+
+$('recenter').addEventListener('click', () => { view.x = 0; view.y = 0; render(); });
+
+/* ---------- Herramientas, grosor y colores ---------- */
+
+const CURSORS = { select: 'default', pen: 'crosshair', rect: 'crosshair', square: 'crosshair', text: 'text', erase: 'cell' };
+
+function paintCursor() {
+  canvas.style.cursor = spaceDown ? 'grab' : CURSORS[tool];
+}
+
+function setTool(t) {
+  if (editing) commitText();
+  tool = t;
+  if (t !== 'select') selectedId = null;
+  document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
+  try { localStorage.setItem('pizarra.tool', t); } catch (e) { /* sin preferencia guardada */ }
+  paintCursor();
+  render();
+}
+
+function setWidth(i) {
+  widthIdx = i;
+  document.querySelectorAll('[data-width]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.width) === i)));
+  const el = selected();
+  if (el) {
+    checkpoint();
+    if (el.type === 'text') el.size = TEXT_SIZES[i];
+    else el.lw = WIDTHS[i];
+    changed();
+  }
+}
+
+// El selector de color avisa en cada movimiento; una sola instantánea por apertura de la paleta.
+let pickerSession = { ink: false, bg: false };
+
+function setInk(c, fromPicker) {
+  ink = c;
+  const el = selected();
+  if (el && el.color !== c) {
+    if (!fromPicker || !pickerSession.ink) checkpoint();
+    if (fromPicker) pickerSession.ink = true;
+    el.color = c;
+    changed();
+  }
+  paintColors();
+}
+
+function setBg(c, fromPicker) {
+  if (c === board.bg) return;
+  if (!fromPicker || !pickerSession.bg) checkpoint();
+  if (fromPicker) pickerSession.bg = true;
+  board.bg = c;
+  // Lo que quedaría invisible sobre el fondo nuevo (la tinta y lo ya dibujado) pasa a blanco o negro.
+  const visible = contrast('#ffffff', c) >= contrast('#000000', c) ? '#ffffff' : '#000000';
+  if (contrast(ink, c) < 1.6) ink = visible;
+  for (const el of board.elements) if (contrast(el.color, c) < 1.6) el.color = visible;
+  paintColors();
+  changed();
+}
+
+function paintColors() {
+  const el = selected();
+  const shown = el ? el.color : ink;
+  $('inkChip').style.background = shown;
+  $('bgChip').style.background = board.bg;
+  $('inkCustom').value = shown;
+  $('bgCustom').value = board.bg;
+  $('inkSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === shown)));
+  $('bgSwatches').querySelectorAll('.swatch').forEach(s => s.setAttribute('aria-pressed', String(s.dataset.color === board.bg)));
+}
+
+function buildSwatches(box, colors, onPick) {
+  for (const c of colors) {
+    const b = document.createElement('button');
+    b.className = 'swatch';
+    b.style.background = c;
+    b.dataset.color = c;
+    b.title = c;
+    b.addEventListener('click', () => onPick(c));
+    box.append(b);
+  }
+}
+buildSwatches($('inkSwatches'), INK_SWATCHES, c => setInk(c));
+buildSwatches($('bgSwatches'), BG_SWATCHES, c => setBg(c));
+$('inkCustom').addEventListener('input', e => setInk(e.target.value, true));
+$('bgCustom').addEventListener('input', e => setBg(e.target.value, true));
+
+document.querySelectorAll('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
+document.querySelectorAll('[data-width]').forEach(b => b.addEventListener('click', () => setWidth(Number(b.dataset.width))));
+
+/* ---------- Ventanas emergentes ---------- */
+
+let openPop = null;
+function closePops() {
+  if (openPop) openPop.hidden = true;
+  openPop = null;
+}
+document.querySelectorAll('[data-pop]').forEach(btn => btn.addEventListener('click', () => {
+  const pop = $(btn.dataset.pop);
+  if (openPop === pop) { closePops(); return; }
+  closePops();
+  pickerSession = { ink: false, bg: false };
+  pop.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const left = Math.min(r.left, window.innerWidth - pop.offsetWidth - 8);
+  pop.style.left = `${Math.max(8, left)}px`;
+  pop.style.top = `${r.bottom + 6}px`;
+  openPop = pop;
+}));
+document.addEventListener('pointerdown', e => {
+  if (openPop && !openPop.contains(e.target) && !e.target.closest('[data-pop]')) closePops();
+});
+
+/* ---------- Teclado ---------- */
+
+const SHORTCUTS = { v: 'select', p: 'pen', r: 'rect', c: 'square', t: 'text', e: 'erase' };
+
+window.addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('input, textarea, dialog')) return;
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod && (e.code === 'KeyZ' || key === 'z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+  if (mod && (e.code === 'KeyY' || key === 'y')) { e.preventDefault(); redo(); return; }
+  if (mod && (e.code === 'KeyS' || key === 's')) { e.preventDefault(); openSave(); return; }
+  if (mod || e.altKey) return;
+  if (key === ' ') {
+    e.preventDefault();
+    if (!spaceDown) { spaceDown = true; paintCursor(); }
+  } else if (key === 'delete' || key === 'backspace') {
+    if (selectedId) { e.preventDefault(); deleteSelected(); }
+  } else if (key === 'escape') {
+    closePops();
+    if (!$('drawer').hidden) closeDrawer();
+    selectedId = null;
+    paintColors();
+    render();
+  } else if (SHORTCUTS[key]) {
+    setTool(SHORTCUTS[key]);
+  }
+});
+window.addEventListener('keyup', e => {
+  if (e.key === ' ') { spaceDown = false; paintCursor(); }
+});
+window.addEventListener('blur', () => { spaceDown = false; paintCursor(); });
+
+$('undoBtn').addEventListener('click', undo);
+$('redoBtn').addEventListener('click', redo);
+$('clearBtn').addEventListener('click', () => {
+  if (!board.elements.length) return;
+  checkpoint();
+  board.elements = [];
+  selectedId = null;
+  changed();
+  toast('Pizarra limpia. Ctrl+Z la recupera.');
+});
+
+/* ---------- Almacenamiento ----------
+   Cada pizarra es un registro de IndexedDB con sus elementos y una miniatura para el historial.
+   Se guarda sola mientras dibujas; «Guardar» además le pone nombre y la deja fija en el historial
+   aunque esté vacía. */
+
+let db = null;
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('pizarra', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('boards', { keyPath: 'id' });
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function store(mode, fn) {
+  return new Promise((resolve, reject) => {
+    if (!db) { resolve(null); return; }
+    const tx = db.transaction('boards', mode);
+    const req = fn(tx.objectStore('boards'));
+    tx.oncomplete = () => resolve(req ? req.result : null);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+const dbGet = id => store('readonly', s => s.get(id));
+const dbAll = () => store('readonly', s => s.getAll());
+const dbPut = b => store('readwrite', s => s.put(b));
+const dbDel = id => store('readwrite', s => s.delete(id));
+
+const worthKeeping = b => b.kept || b.elements.length > 0;
+
+let saveTimer = 0;
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 700);
+}
+
+async function saveNow(b = board) {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  if (!worthKeeping(b) && !b.stored) return;
+  b.stored = true;
+  try {
+    await dbPut({ ...b, thumb: thumbnail(b) });
+  } catch (e) {
+    toast('No se pudo guardar en este navegador.');
+  }
+}
+
+function remember() {
+  try { localStorage.setItem('pizarra.actual', board.id); } catch (e) { /* sin preferencia guardada */ }
+  document.title = `${board.name} · Pizarra`;
+  $('nameText').textContent = board.name;
+}
+
+/* ---------- Imagen ---------- */
+
+// Dibuja la pizarra completa (solo la parte usada, con margen) en un lienzo nuevo.
+function renderBoard(b, { scale = 2, pad = 40, maxSide = 8000 } = {}) {
+  let box = allBounds(b.elements);
+  if (!box) box = { x0: -view.x, y0: -view.y, x1: -view.x + cssW, y1: -view.y + cssH };
+  const w = box.x1 - box.x0 + pad * 2;
+  const h = box.y1 - box.y0 + pad * 2;
+  const k = Math.min(scale, maxSide / w, maxSide / h);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  const x = c.getContext('2d');
+  x.fillStyle = b.bg;
+  x.fillRect(0, 0, c.width, c.height);
+  x.scale(k, k);
+  x.translate(pad - box.x0, pad - box.y0);
+  for (const el of b.elements) drawElement(x, el);
+  return c;
+}
+
+function thumbnail(b) {
+  const full = renderBoard(b, { scale: 1, pad: 30, maxSide: 1600 });
+  const c = document.createElement('canvas');
+  c.width = 320;
+  c.height = 200;
+  const x = c.getContext('2d');
+  x.fillStyle = b.bg;
+  x.fillRect(0, 0, c.width, c.height);
+  const k = Math.min(c.width / full.width, c.height / full.height, 1);
+  const w = full.width * k;
+  const h = full.height * k;
+  x.drawImage(full, (c.width - w) / 2, (c.height - h) / 2, w, h);
+  return c.toDataURL('image/jpeg', 0.75);
+}
+
+const safeName = name => name.replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Pizarra';
+
+async function exportAs(kind) {
+  closePops();
+  if (editing) commitText();
+  const c = renderBoard(board);
+  const type = kind === 'png' ? 'image/png' : 'image/jpeg';
+  const blob = await new Promise(resolve => c.toBlob(resolve, type, 0.9));
+  if (!blob) { toast('No se pudo crear la imagen.'); return; }
+  const status = await download(`${safeName(board.name)}.${kind}`, blob);
+  if (status === 'saved') toast('Imagen guardada.');
+  else if (status === 'started') toast('Imagen descargada.');
+}
+document.querySelectorAll('[data-export]').forEach(b => b.addEventListener('click', () => exportAs(b.dataset.export)));
+
+/* ---------- Descargas ----------
+   Dentro del lanzador, el archivo lo guarda el lanzador: el navegador bloquea las descargas que
+   inicia un marco. Abierta sola, se descarga aquí mismo. */
+
+let downloadSeq = 0;
+const pendingDownloads = new Map();
+window.addEventListener('message', e => {
+  const d = e.data;
+  if (e.source !== window.parent || !d || d.launcher !== true) return;
+  const pending = pendingDownloads.get(d.id);
+  if (!pending) return;
+  if (d.type === 'download-ack') {
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => pending.finish('started'), 600000);
+  } else if (d.type === 'download-result') {
+    pending.finish(String(d.status));
+  }
+});
+
+function saveHere(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return 'started';
+}
+
+function download(name, blob) {
+  if (window.parent === window) return Promise.resolve(saveHere(name, blob));
+  return new Promise(resolve => {
+    const id = ++downloadSeq;
+    const pending = {
+      finish(status) { clearTimeout(pending.timer); pendingDownloads.delete(id); resolve(status); },
+      timer: setTimeout(() => pending.finish('started'), 1500),
+    };
+    pendingDownloads.set(id, pending);
+    parent.postMessage({ launcher: true, type: 'download', id, name, blob }, location.protocol === 'file:' ? '*' : location.origin);
+  });
+}
+
+/* ---------- Nombre y guardado ---------- */
+
+function askName({ title, value, auto, okText }) {
+  const dlg = $('nameDlg');
+  $('nameDlgTitle').textContent = title;
+  $('nameOk').textContent = okText;
+  $('nameInput').value = value;
+  $('nameInput').placeholder = auto;
+  dlg.returnValue = '';
+  dlg.showModal();
+  $('nameInput').select();
+  return new Promise(resolve => {
+    dlg.addEventListener('close', () => {
+      if (dlg.returnValue !== 'ok') { resolve(null); return; }
+      resolve($('nameInput').value.trim());
+    }, { once: true });
+  });
+}
+
+async function openSave() {
+  if (editing) commitText();
+  closePops();
+  const auto = autoName(board.created);
+  const name = await askName({ title: 'Guardar pizarra', value: board.named ? board.name : auto, auto, okText: 'Guardar' });
+  if (name === null) return;
+  board.named = !!name && name !== auto;
+  board.name = name || auto;
+  board.kept = true;
+  board.updated = Date.now();
+  remember();
+  await saveNow();
+  toast(`Guardada como «${board.name}».`);
+  if (!$('drawer').hidden) renderList();
+}
+
+$('saveBtn').addEventListener('click', openSave);
+$('nameBtn').addEventListener('click', openSave);
+
+// «Cancelar» no envía el formulario: así Enter siempre confirma.
+document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => b.closest('dialog').close('cancel')));
+
+function askConfirm(title, text) {
+  const dlg = $('confirmDlg');
+  $('confirmTitle').textContent = title;
+  $('confirmText').textContent = text;
+  dlg.returnValue = '';
+  dlg.showModal();
+  return new Promise(resolve => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
+}
+
+/* ---------- Pizarras: nueva, abrir e historial ---------- */
+
+function useBoard(b) {
+  if (saveTimer && board !== b) saveNow(board); // cambios de la anterior que aún no se guardaron
+  board = b;
+  view.x = 0;
+  view.y = 0;
+  selectedId = null;
+  draft = null;
+  gesture = null;
+  if (editing) cancelText();
+  if (contrast(ink, board.bg) < 1.6) ink = contrast('#ffffff', board.bg) >= contrast('#000000', board.bg) ? '#ffffff' : '#000000';
+  resetHistory();
+  remember();
+  paintColors();
+  render();
+}
+
+$('newBtn').addEventListener('click', async () => {
+  if (editing) commitText();
+  if (!worthKeeping(board)) { toast('Ya estás en una pizarra nueva.'); return; }
+  // El cambio es inmediato; la anterior se guarda por detrás, así nada de lo que dibujes se cruza.
+  const old = board;
+  ink = DEFAULT_INK;
+  useBoard(newBoard());
+  await saveNow(old);
+  toast('Pizarra nueva. La anterior quedó en el historial.');
+  if (!$('drawer').hidden) renderList();
+});
+
+const dateFmt = t => new Date(t).toLocaleString('es', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function iconButton(title, path, onClick) {
+  const b = document.createElement('button');
+  b.className = 'tb';
+  b.title = title;
+  b.innerHTML = `<svg viewBox="0 0 24 24">${path}</svg>`;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+async function renderList() {
+  const list = $('boardList');
+  let boards = [];
+  try { boards = (await dbAll()) || []; } catch (e) { boards = []; }
+  boards = boards.filter(b => worthKeeping(b) || b.id === board.id).sort((a, b) => b.updated - a.updated);
+  list.replaceChildren();
+  if (!boards.length) {
+    const p = document.createElement('div');
+    p.className = 'empty';
+    p.textContent = 'Todavía no hay pizarras guardadas.';
+    list.append(p);
+    return;
+  }
+  for (const b of boards) {
+    const item = document.createElement('div');
+    item.className = 'item' + (b.id === board.id ? ' current' : '');
+    const open = document.createElement('button');
+    open.className = 'open';
+    open.title = 'Abrir';
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = b.id === board.id ? thumbnail(board) : b.thumb || '';
+    open.append(img);
+    open.addEventListener('click', () => openBoard(b.id));
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const text = document.createElement('div');
+    const name = document.createElement('b');
+    name.textContent = b.id === board.id ? board.name : b.name;
+    const when = document.createElement('small');
+    when.textContent = (b.id === board.id ? 'Abierta · ' : '') + dateFmt(b.id === board.id ? board.updated : b.updated);
+    text.append(name, when);
+    meta.append(text,
+      iconButton('Cambiar el nombre', '<path d="M4 20l1-4L16 5l3 3L8 19z"/>', () => renameBoard(b.id)),
+      iconButton('Duplicar', '<rect x="8" y="8" width="12" height="12" rx="1.500"/><path d="M16 8V4H4v12h4"/>', () => duplicateBoard(b.id)),
+      iconButton('Eliminar', '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', () => deleteBoard(b.id)));
+    item.append(open, meta);
+    list.append(item);
+  }
+}
+
+async function openBoard(id) {
+  if (id === board.id) { closeDrawer(); return; }
+  const old = board;
+  const [, b] = await Promise.all([saveNow(old), dbGet(id)]);
+  if (board !== old) return; // mientras tanto se abrió otra
+  if (!b) { toast('No se encontró esa pizarra.'); renderList(); return; }
+  delete b.thumb;
+  useBoard(b);
+  closeDrawer();
+}
+
+async function renameBoard(id) {
+  const b = id === board.id ? board : await dbGet(id);
+  if (!b) return;
+  const auto = autoName(b.created);
+  const name = await askName({ title: 'Cambiar el nombre', value: b.name, auto, okText: 'Cambiar' });
+  if (name === null) return;
+  b.named = !!name && name !== auto;
+  b.name = name || auto;
+  b.kept = true;
+  if (b === board) { remember(); await saveNow(); } else await dbPut(b);
+  renderList();
+}
+
+async function duplicateBoard(id) {
+  if (id === board.id) await saveNow();
+  const b = id === board.id ? { ...board, thumb: thumbnail(board) } : await dbGet(id);
+  if (!b) return;
+  const now = Date.now();
+  await dbPut({ ...JSON.parse(JSON.stringify(b)), id: uid(), name: `${b.name} (copia)`, named: true, kept: true, stored: true, created: now, updated: now });
+  toast('Pizarra duplicada.');
+  renderList();
+}
+
+async function deleteBoard(id) {
+  const b = id === board.id ? board : await dbGet(id);
+  if (!b) return;
+  const ok = await askConfirm('¿Eliminar la pizarra?', `«${b.name}» se borrará del historial y no se podrá recuperar.`);
+  if (!ok) return;
+  clearTimeout(saveTimer);
+  await dbDel(id);
+  if (id === board.id) useBoard(newBoard());
+  renderList();
+}
+
+function openDrawer() {
+  if (editing) commitText();
+  closePops();
+  $('drawer').hidden = false;
+  renderList();
+}
+function closeDrawer() { $('drawer').hidden = true; }
+$('historyBtn').addEventListener('click', () => ($('drawer').hidden ? openDrawer() : closeDrawer()));
+$('drawerClose').addEventListener('click', closeDrawer);
+
+/* ---------- Avisos ---------- */
+
+let toastTimer = 0;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+/* ---------- Lanzador (opcional) ---------- */
+
+const embedded = window.parent !== window;
+if (embedded) {
+  const sendTitle = () => parent.postMessage({ launcher: true, type: 'title', title: document.title }, location.protocol === 'file:' ? '*' : location.origin);
+  new MutationObserver(sendTitle).observe(document.querySelector('title'), { childList: true, characterData: true, subtree: true });
+  sendTitle();
+}
+
+/* ---------- Arranque ---------- */
+
+document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveNow(); });
+window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
+
+(async function start() {
+  try { tool = localStorage.getItem('pizarra.tool') || 'pen'; } catch (e) { tool = 'pen'; }
+  if (!CURSORS[tool]) tool = 'pen';
+  setTool(tool);
+  setWidth(1);
+  try {
+    db = await openDb();
+    let last = null;
+    try { last = localStorage.getItem('pizarra.actual'); } catch (e) { last = null; }
+    const b = last ? await dbGet(last) : null;
+    if (b) { delete b.thumb; board = b; }
+  } catch (e) {
+    toast('Este navegador no permite guardar: la pizarra se perderá al cerrar.');
+  }
+  useBoard(board);
+  sizeCanvas();
+})();
+</script>
+</body>
+</html>

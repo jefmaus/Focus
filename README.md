@@ -14,6 +14,7 @@ Cada aplicación es un único archivo HTML autocontenido, con sus propios datos,
 | [`midia.html`](midia.html) | Planificación del día y medición del tiempo. Es lo que describe la mayor parte de este documento. |
 | [`notas.html`](notas.html) | Apuntes en cuadernos y páginas. Consulta [Notas](#notas). |
 | [`navaja.html`](navaja.html) | Herramientas para tu día en la oficina. Consulta [Navaja suiza](#navaja-suiza). |
+| [`pizarra.html`](pizarra.html) | Pizarra para dibujar y escribir a mano, con historial. Consulta [Pizarra](#pizarra). |
 | [`navaja-ayudante.cmd`](navaja-ayudante.cmd) y [`.ps1`](navaja-ayudante.ps1) | Ayudante local que usa **Descargar de YouTube** de la Navaja. No es una aplicación: se abre con doble clic y se deja minimizado. |
 
 ### Lanzador
@@ -275,6 +276,20 @@ Ten en cuenta:
 - Cada herramienta recuerda lo último que escribiste en ella, en `localStorage`. El botón **Limpiar todo**, arriba a la derecha de cada herramienta, borra ese texto, sus opciones y la imagen abierta (pide un segundo clic para confirmar). En las herramientas de imagen, **Quitar** cierra la imagen en todas ellas, y en la marca de agua también se puede quitar el logo.
 
 Para agregar una herramienta, añade una llamada a `tool({ ... })` en el script de `navaja.html`, con su `id`, `cat`, `name`, `desc`, `color`, `icon` y una función `render(body, ctx)`.
+
+## Pizarra
+
+`pizarra.html` es una pizarra para dibujar y escribir a mano alzada. Empieza en negro con tinta blanca.
+
+- **Herramientas:** seleccionar y mover (`V`), lápiz (`P`), rectángulo (`R`, con Mayús queda cuadrado), cuadrado (`C`), texto (`T`) y borrador (`E`), que borra lo que toques. Tres grosores; en el texto cambian el tamaño de la letra.
+- **Trazo suavizado:** al soltar el lápiz el trazo se pule levemente (el mismo filtro que la Firma a mano de la Navaja). Quita el temblor del pulso sin cambiar la letra. Con un lápiz digital, la presión cambia el grosor.
+- **Mover y editar:** con **Seleccionar** arrastras cualquier trazo, forma o texto; `Supr` lo borra y doble clic sobre un texto lo edita. Con un elemento seleccionado, el color y el grosor lo cambian a él.
+- **Texto:** clic donde quieras escribir. `Ctrl+Enter` o clic fuera lo confirma; `Esc` lo cancela.
+- **Colores:** **Trazo** y **Fondo** tienen una paleta y **Otro color…** para elegir cualquiera. Si la tinta o lo ya dibujado quedaría invisible sobre el fondo nuevo, pasa solo a blanco o negro.
+- **Deshacer y rehacer:** `Ctrl+Z` y `Ctrl+Y` (o `Ctrl+Mayús+Z`). **Limpiar** también se puede deshacer.
+- **Desplazarse:** `Espacio` + arrastrar, o arrastrar con la rueda del ratón. **Volver al inicio** regresa la vista.
+- **Exportar:** JPG al 90 % (liviano para compartir) o PNG (sin pérdida, más nítido en texto y líneas finas). La imagen recorta lo dibujado con un margen y sale al doble de resolución.
+- **Historial:** **Guardar** (`Ctrl+S`) deja la pizarra en **Pizarras** con un nombre automático, como «Pizarra 30 nov 2026 14:05», o el que escribas. **Nueva** empieza desde cero y la anterior queda en el historial. Desde **Pizarras** puedes abrir, renombrar, duplicar o eliminar. Además todo se guarda solo mientras dibujas, en IndexedDB de tu navegador.
 
 ## Tecnología
 
