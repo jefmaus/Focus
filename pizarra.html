@@ -890,6 +890,36 @@ function deleteSelected() {
   changed();
 }
 
+/* Copiar y pegar: Ctrl+C guarda una copia del elemento seleccionado y cada Ctrl+V pone una nueva,
+   corrida un poco respecto de la anterior para que no quede encima. La copia sirve también para
+   pegar en otra pizarra. */
+const PASTE_STEP = 20; // px
+let clip = null; // { json, n }: el elemento copiado y cuántas veces se pegó
+
+function copySelected() {
+  const el = selected();
+  if (!el) return false;
+  clip = { json: JSON.stringify(el), n: 0 };
+  toast('Copiado. Ctrl+V lo pega.');
+  return true;
+}
+
+function paste() {
+  if (!clip) return false;
+  clip.n += 1;
+  const el = JSON.parse(clip.json);
+  el.id = uid();
+  moveElement(el, PASTE_STEP * clip.n, PASTE_STEP * clip.n);
+  checkpoint();
+  board.elements.push(el);
+  // La copia queda seleccionada con «Seleccionar» activo: lista para llevarla a su sitio.
+  if (tool !== 'select') setTool('select');
+  selectedId = el.id;
+  paintColors();
+  changed();
+  return true;
+}
+
 /* ---------- Texto ---------- */
 
 const editor = $('textEditor');
@@ -1440,6 +1470,8 @@ window.addEventListener('keydown', e => {
   if (mod && (e.code === 'KeyZ' || key === 'z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
   if (mod && (e.code === 'KeyY' || key === 'y')) { e.preventDefault(); redo(); return; }
   if (mod && (e.code === 'KeyS' || key === 's')) { e.preventDefault(); openSave(); return; }
+  if (mod && !e.shiftKey && (e.code === 'KeyC' || key === 'c')) { if (copySelected()) e.preventDefault(); return; }
+  if (mod && !e.shiftKey && (e.code === 'KeyV' || key === 'v')) { if (paste()) e.preventDefault(); return; }
   if (mod || e.altKey) return;
   if (key === ' ') {
     e.preventDefault();
