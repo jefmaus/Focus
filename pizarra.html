@@ -863,6 +863,26 @@ function paint() {
     }
     g.restore();
   }
+  const turning = gesture && gesture.type === 'rotate' ? board.elements.find(x => x.id === gesture.id) : null;
+  if (turning) {
+    // El ángulo actual, en una etiqueta sobre el centro de la forma.
+    const deg = Math.round(((turning.rot || 0) * 180 / Math.PI + 360) % 360) % 360;
+    const label = `${deg}°`;
+    g.save();
+    g.font = fontOf(12);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const w = g.measureText(label).width + 14;
+    const cx = gesture.ox;
+    const cy = gesture.oy - 18;
+    g.fillStyle = 'rgba(20, 22, 26, .85)';
+    g.beginPath();
+    g.roundRect ? g.roundRect(cx - w / 2, cy - 10, w, 20, 10) : g.rect(cx - w / 2, cy - 10, w, 20);
+    g.fill();
+    g.fillStyle = '#ffffff';
+    g.fillText(label, cx, cy + 0.5);
+    g.restore();
+  }
   if (gesture && gesture.type === 'marquee') {
     g.save();
     g.strokeStyle = luminance(board.bg) > 0.4 ? '#1a73e8' : '#5aa9ff';
@@ -1476,8 +1496,9 @@ canvas.addEventListener('pointermove', e => {
   } else if (gesture.type === 'rotate') {
     const el = board.elements.find(x => x.id === gesture.id);
     if (!el) return;
-    let a = gesture.r0 + Math.atan2(p.y - gesture.oy, p.x - gesture.ox) - gesture.a0;
-    if (e.shiftKey) a = Math.round(a / ROTATE_SNAP) * ROTATE_SNAP;
+    const free = gesture.r0 + Math.atan2(p.y - gesture.oy, p.x - gesture.ox) - gesture.a0;
+    const step = (e.shiftKey ? ROTATE_STEP_BIG : ROTATE_STEP) * Math.PI / 180;
+    let a = Math.round(free / step) * step;
     a = Math.round(Math.atan2(Math.sin(a), Math.cos(a)) * 1e4) / 1e4; // entre −180° y 180°
     if (a === (el.rot || 0)) return;
     if (!gesture.moved) { checkpoint(); gesture.moved = true; }
@@ -1498,13 +1519,15 @@ canvas.addEventListener('pointermove', e => {
    Como en Fireworks, con «Seleccionar» y una forma seleccionada:
    - sobre una de las 8 asas, arrastrar cambia el tamaño; el lado o la esquina opuesta queda fija
      (con Mayús, las esquinas mantienen la proporción);
-   - fuera de la forma, cerca de su recuadro, arrastrar la gira alrededor del centro
-     (con Mayús, de 15° en 15°). */
+   - fuera de la forma, cerca de su recuadro, arrastrar la gira alrededor del centro a saltos de 5°
+     (con Mayús, de 15° en 15°). Los saltos se cuentan desde la posición derecha, así siempre se
+     puede volver exactamente a 0°, 90°, 180°… Mientras se gira, el ángulo se ve en el centro. */
 
 const HANDLE_SIZE = 7;
 const HANDLE_GRAB = 7;   // px alrededor del centro de cada asa
 const ROTATE_BAND = 30;  // px por fuera del recuadro donde se ofrece girar
-const ROTATE_SNAP = Math.PI / 12;
+const ROTATE_STEP = 5;      // grados por salto al girar
+const ROTATE_STEP_BIG = 15; // con Mayús
 const MIN_SIZE = 2;
 const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke-linecap="round" stroke-linejoin="round">'
