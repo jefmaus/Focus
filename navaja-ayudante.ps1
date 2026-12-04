@@ -1,7 +1,7 @@
 ﻿# Ayudante de la Navaja suiza
 #
 # La Navaja es una página web y el navegador no le deja ejecutar programas. Este ayudante escucha
-# solo en 127.0.0.1 y hace por ella lo que una página no puede: descargar videos de YouTube con
+# solo en 127.0.0.1 y hace por ella lo que una página no puede: descargar videos de YouTube (varios a la vez) con
 # yt-dlp y FFmpeg, que instala con winget la primera vez que hacen falta.
 #
 #   navaja-ayudante.cmd               lo abre (déjalo minimizado mientras uses la Navaja)
@@ -13,7 +13,7 @@
 param([switch]$Instalar, [switch]$Desinstalar)
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.3'
+$Version = '1.4'
 $Puerto = 47823
 $Datos = Join-Path $env:LOCALAPPDATA 'NavajaAyudante'
 $Atajo = Join-Path ([Environment]::GetFolderPath('Startup')) 'Ayudante de la Navaja.lnk'
@@ -40,6 +40,9 @@ if ($Instalar) {
 # ---------- Carpetas ----------
 
 New-Item -ItemType Directory -Force -Path $Datos | Out-Null
+# Restos de una sesión anterior del ayudante (archivos de trabajo y temporales de descargas cortadas).
+Get-ChildItem -LiteralPath $Datos -Filter '*.txt' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath (Join-Path $Datos 'tmp')) { Remove-Item -LiteralPath (Join-Path $Datos 'tmp') -Recurse -Force -ErrorAction SilentlyContinue }
 
 function Get-CarpetaDescargas {
   try {
@@ -379,21 +382,27 @@ function Update-Info {
   Write-Host "  Calidades de «$($meta.title)»: $(($calidades | ForEach-Object { "$($_.altura)p" }) -join ', ')"
 }
 
-# ---------- La descarga en curso (una a la vez) ----------
+# ---------- Las descargas (varias a la vez) ----------
 
-$script:Job = $null
-$FasesActivas = @('instalando', 'video', 'audio', 'uniendo', 'convirtiendo')
+# Se bajan hasta $MaxSimultaneas a la vez; las demás esperan su turno en la cola, en orden.
+$script:Jobs = New-Object System.Collections.ArrayList
+$MaxSimultaneas = 3
+$FasesEnMarcha = @('instalando', 'video', 'audio', 'uniendo', 'convirtiendo')
+$FasesActivas = @('esperando') + $FasesEnMarcha
+$Temporales = Join-Path $Datos 'tmp'
 
-function Test-Ocupado { return $script:Job -and $FasesActivas -contains $script:Job.fase }
+function Test-Activo($j) { return $FasesActivas -contains $j.fase }
+function Test-Ocupado { return @($script:Jobs | Where-Object { Test-Activo $_ }).Count -gt 0 }
+function Find-Job([string]$id) { return $script:Jobs | Where-Object { $_.id -eq $id } | Select-Object -First 1 }
 
-function Step-Descarga {
-  $j = $script:Job
+function Step-Descarga($j) {
   if ($j.cola.Count -gt 0) { Start-Instalacion $j; return }
   $yt = Find-YtDlp
   $ff = Find-FFmpeg
   if (-not $yt) { Set-Fallo $j 'No se encontró yt-dlp después de instalarlo.'; return }
   if (-not $ff) { Set-Fallo $j 'No se encontró FFmpeg después de instalarlo.'; return }
   New-Item -ItemType Directory -Force -Path $Carpeta | Out-Null
+  New-Item -ItemType Directory -Force -Path $j.temp | Out-Null
   foreach ($f in @($j.archivoTxt, $j.tituloTxt)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
   if ($j.tipo -eq 'audio') {
     $formato = @(
@@ -405,9 +414,11 @@ function Step-Descarga {
     if ($j.formato) { $f = "$($j.formato)+ba/$f" }
     $formato = @('-f', $f, '--merge-output-format', 'mkv', '-o', '%(title)s [%(id)s] %(height)sp.%(ext)s')
   }
+  # Cada descarga trabaja en su propia carpeta temporal: dos descargas del mismo video en calidades
+  # distintas comparten el archivo de sonido intermedio y, sin esto, se pisarían.
   $argv = @('--ffmpeg-location', $ff) + $formato + @(
     '--no-playlist', '--newline', '--no-mtime', '--no-simulate', '--encoding', 'utf-8',
-    '-P', $Carpeta,
+    '-P', $Carpeta, '-P', "temp:$($j.temp)",
     '--progress-template', 'download:NAVAJA|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '--print-to-file', 'before_dl:%(title)s', $j.tituloTxt,
     '--print-to-file', 'after_move:filepath', $j.archivoTxt,
@@ -425,9 +436,28 @@ function Read-Primera([string]$path) {
   return $null
 }
 
-function Update-Job {
-  $j = $script:Job
-  if (-not $j -or -not $j.proc) { return }
+# Borra los archivos de trabajo de una descarga que ya terminó (bien, mal o cancelada).
+function Clear-Job($j) {
+  foreach ($f in @($j.archivoTxt, $j.tituloTxt)) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $j.temp) { Remove-Item -LiteralPath $j.temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# Arranca las descargas en cola mientras haya sitio. Mientras winget instala algo no arranca ninguna
+# más: así nunca hay dos instalaciones a la vez, y las siguientes ya encuentran yt-dlp y FFmpeg.
+function Start-Pendientes {
+  $enMarcha = @($script:Jobs | Where-Object { $FasesEnMarcha -contains $_.fase }).Count
+  foreach ($j in @($script:Jobs | Where-Object { $_.fase -eq 'esperando' })) {
+    if ($enMarcha -ge $MaxSimultaneas) { return }
+    if (@($script:Jobs | Where-Object { $_.fase -eq 'instalando' }).Count) { return }
+    if ($script:Info -and $script:Info.fase -eq 'instalando') { return }
+    $j.cola = @(Get-Faltan)
+    Step-Descarga $j
+    $enMarcha++
+  }
+}
+
+function Update-Job($j) {
+  if (-not $j.proc) { return }
   $p = $j.proc
   if ($j.fase -ne 'instalando') {
     if (-not $j.titulo) { $j.titulo = Read-Primera $j.tituloTxt }
@@ -447,9 +477,10 @@ function Update-Job {
   $codigo = $p.Codigo()
   if ($j.fase -eq 'instalando') {
     $e = Test-Instalado $j $codigo
-    if ($e) { Set-Fallo $j $e } else { $j.proc = $null; Step-Descarga }
+    if ($e) { Set-Fallo $j $e } else { $j.proc = $null; Step-Descarga $j }
     return
   }
+  if (-not $j.titulo) { $j.titulo = Read-Primera $j.tituloTxt }
   $archivo = Read-Primera $j.archivoTxt
   if ($codigo -eq 0 -and $archivo -and (Test-Path -LiteralPath $archivo)) {
     $j.fase = 'listo'
@@ -457,14 +488,14 @@ function Update-Job {
     $j.porcentaje = 100
     $j.proc = $null
     Write-Host "  Listo: $archivo"
-    return
+  } else {
+    Set-Fallo $j (Get-ErrorYtDlp $p $codigo)
   }
-  Set-Fallo $j (Get-ErrorYtDlp $p $codigo)
+  Clear-Job $j
 }
 
-function Stop-Descarga {
-  $j = $script:Job
-  if (-not (Test-Ocupado)) { return $false }
+function Stop-Descarga($j) {
+  if (-not (Test-Activo $j)) { return $false }
   Stop-Proceso $j.proc
   # Borra lo que quedó a medias de esta descarga (solo dentro de la carpeta de descargas).
   if ($j.fase -ne 'instalando' -and $j.proc) {
@@ -481,18 +512,37 @@ function Stop-Descarga {
   }
   $j.fase = 'cancelado'
   $j.proc = $null
-  Write-Host '  Cancelado.'
+  Clear-Job $j
+  Write-Host "  Cancelado: $($j.url) ($($j.calidad))"
   return $true
 }
 
-function Get-JobInfo {
-  $j = $script:Job
+function Get-JobInfo($j) {
   if (-not $j) { return @{ fase = 'ninguno' } }
+  $puesto = 0
+  if ($j.fase -eq 'esperando') {
+    $espera = @($script:Jobs | Where-Object { $_.fase -eq 'esperando' })
+    $puesto = [array]::IndexOf($espera, $j) + 1
+  }
   return @{
     id = $j.id; url = $j.url; fase = $j.fase; paquete = $j.paquete; tipo = $j.tipo; calidad = $j.calidad
-    porcentaje = $j.porcentaje; velocidad = $j.velocidad; eta = $j.eta
+    porcentaje = $j.porcentaje; velocidad = $j.velocidad; eta = $j.eta; puesto = $puesto
     titulo = $j.titulo; archivo = $j.archivo; error = $j.error
   }
+}
+
+# Todas las descargas, de la más reciente a la más antigua.
+function Get-JobsInfo {
+  $lista = @()
+  for ($k = $script:Jobs.Count - 1; $k -ge 0; $k--) { $lista += , (Get-JobInfo $script:Jobs[$k]) }
+  return @{ trabajos = $lista; maximo = $MaxSimultaneas }
+}
+
+# Olvida las descargas terminadas; con $Mantener deja las más recientes.
+function Remove-Terminadas([int]$Mantener = 0) {
+  $fin = @($script:Jobs | Where-Object { -not (Test-Activo $_) })
+  $sobran = $fin.Count - $Mantener
+  for ($k = 0; $k -lt $sobran; $k++) { $script:Jobs.Remove($fin[$k]) }
 }
 
 function Start-Descarga($json) {
@@ -517,19 +567,22 @@ function Start-Descarga($json) {
     if (@(128, 192, 320) -notcontains $kbps) { return @(400, @{ error = 'La calidad del MP3 debe ser 128, 192 o 320 kbps.' }) }
     $kbps = [int]$kbps
   }
-  if (Test-Ocupado) { return @(409, @{ error = 'Ya hay una descarga en curso.'; trabajo = (Get-JobInfo) }) }
-  if ($script:Info -and $script:Info.fase -eq 'instalando') { return @(409, @{ error = 'Espera a que terminen de instalarse yt-dlp y FFmpeg.' }) }
-  $id = New-Id
   $calidad = if ($tipo -eq 'audio') { "MP3 $kbps kbps" } elseif ($altura) { "${altura}p" } else { 'Mejor calidad' }
-  $script:Job = @{
+  # El mismo video en la misma calidad daría el mismo archivo: no se baja dos veces a la vez.
+  $igual = $script:Jobs | Where-Object { (Test-Activo $_) -and $_.url -eq $url -and $_.calidad -eq $calidad } | Select-Object -First 1
+  if ($igual) { return @(409, @{ error = 'Ese video ya se está descargando en esa calidad.'; trabajo = (Get-JobInfo $igual) }) }
+  if (@($script:Jobs | Where-Object { Test-Activo $_ }).Count -ge 20) { return @(409, @{ error = 'Ya hay 20 descargas pendientes: espera a que terminen algunas.' }) }
+  $id = New-Id
+  $j = @{
     id = $id; url = $url; tipo = $tipo; altura = $altura; formato = $formato; kbps = $kbps; calidad = $calidad
-    fase = $tipo; cola = @(Get-Faltan); proc = $null; paquete = $null; instalandoId = $null
+    fase = 'esperando'; cola = @(); proc = $null; paquete = $null; instalandoId = $null
     porcentaje = 0; velocidad = ''; eta = ''; titulo = $null; archivo = $null; error = $null
-    archivoTxt = (Join-Path $Datos "$id-archivo.txt"); tituloTxt = (Join-Path $Datos "$id-titulo.txt")
+    archivoTxt = (Join-Path $Datos "$id-archivo.txt"); tituloTxt = (Join-Path $Datos "$id-titulo.txt"); temp = (Join-Path $Temporales $id)
   }
-  Get-ChildItem -LiteralPath $Datos -Filter '*.txt' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-  Step-Descarga
-  return @(200, (Get-JobInfo))
+  [void]$script:Jobs.Add($j)
+  Remove-Terminadas 20
+  Start-Pendientes
+  return @(200, (Get-JobInfo $j))
 }
 
 # ---------- HTTP mínimo ----------
@@ -599,7 +652,7 @@ function Invoke-Ruta($req) {
   if ($req.metodo -eq 'GET') {
     switch ($req.ruta) {
       '/estado' { return @(200, @{ app = 'navaja-ayudante'; version = $Version; ytdlp = (Find-YtDlp); ffmpeg = (Find-FFmpeg); winget = [bool](Find-WinGet); carpeta = $Carpeta }) }
-      '/trabajo' { return @(200, (Get-JobInfo)) }
+      '/trabajos' { return @(200, (Get-JobsInfo)) }
       '/info' { return @(200, (Get-InfoData)) }
       default { return @(404, @{ error = 'No existe.' }) }
     }
@@ -620,10 +673,21 @@ function Invoke-Ruta($req) {
       if (-not $json -or -not ($json.url -is [string])) { return @(400, @{ error = 'Falta la dirección del video.' }) }
       return Start-Info $json.url
     }
-    '/cancelar' { return @(200, @{ cancelado = (Stop-Descarga); trabajo = (Get-JobInfo) }) }
+    '/cancelar' {
+      $j = if ($json -and $json.id -is [string]) { Find-Job $json.id } else { $null }
+      if (-not $j) { return @(404, @{ error = 'Esa descarga ya no existe.' }) }
+      $c = Stop-Descarga $j
+      Start-Pendientes
+      return @(200, @{ cancelado = $c; trabajo = (Get-JobInfo $j) })
+    }
+    '/quitar' {
+      # Quita de la lista las descargas que ya terminaron.
+      Remove-Terminadas
+      return @(200, (Get-JobsInfo))
+    }
     '/olvidar' {
-      # «Limpiar todo» de la Navaja: olvida la última descarga y la última consulta, salvo lo que esté en marcha.
-      if (-not (Test-Ocupado)) { $script:Job = $null }
+      # «Limpiar todo» de la Navaja: olvida las descargas terminadas y la última consulta, salvo lo que esté en marcha.
+      Remove-Terminadas
       if ($script:Info -and $script:Info.fase -ne 'instalando') { Stop-Info; $script:Info = $null }
       return @(200, @{ ok = $true })
     }
@@ -667,7 +731,10 @@ Write-Host 'Deja esta ventana abierta (puede estar minimizada) mientras uses la 
 
 try {
   while ($true) {
-    try { Update-Job } catch { if ($script:Job) { Set-Fallo $script:Job $_.Exception.Message } }
+    foreach ($j in @($script:Jobs)) {
+      try { Update-Job $j } catch { Set-Fallo $j $_.Exception.Message; Clear-Job $j }
+    }
+    try { Start-Pendientes } catch { }
     try { Update-Info } catch { if ($script:Info) { Set-Fallo $script:Info $_.Exception.Message } }
     if ($listener.Pending()) {
       $client = $listener.AcceptTcpClient()
@@ -677,7 +744,7 @@ try {
     }
   }
 } finally {
-  if (Test-Ocupado) { Stop-Descarga | Out-Null }
+  foreach ($j in @($script:Jobs)) { Stop-Descarga $j | Out-Null }
   Stop-Info
   $listener.Stop()
 }

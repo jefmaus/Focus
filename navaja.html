@@ -362,6 +362,10 @@ button.chip:hover { background: var(--line); }
 .yt-opt small { color: var(--muted); font-size: .75rem; }
 .yt-tag { color: var(--c); font-size: .6875rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 @media (max-width: 520px) { .yt-card { flex-direction: column; align-items: stretch; } .yt-thumb { width: 100%; } }
+.yt-jobs { display: grid; gap: 10px; }
+.yt-job { display: grid; gap: 6px; padding: 12px 14px; background: var(--field); border: 1px solid var(--line); border-radius: 12px; }
+.yt-job-head { display: flex; align-items: flex-start; gap: 10px; }
+.yt-job-head .yt-title { flex: 1; min-width: 0; }
 .yt-meter.busy i { width: 35% !important; animation: yt-slide 1.2s ease-in-out infinite; }
 @keyframes yt-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 @media (prefers-reduced-motion: reduce) { .yt-meter.busy i { animation: none; width: 100% !important; opacity: .5; } }
@@ -7269,8 +7273,8 @@ const AYUDANTE = 'http://127.0.0.1:47823';
 // Misma regla que el ayudante: un video de youtube.com o youtu.be, sin espacios ni comillas.
 const YT_RE = /^https?:\/\/((www|m|music)\.)?youtube\.com\/(watch\?[^\s"'<>`]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})[^\s"'<>`]*$|^https?:\/\/youtu\.be\/[\w-]{6,}[^\s"'<>`]*$/;
 const normYt = s => { s = s.trim(); return s && !/^https?:\/\//i.test(s) ? `https://${s}` : s; };
-const YT_BUSY = ['instalando', 'video', 'audio', 'uniendo', 'convirtiendo'];
-// «Limpiar todo» también le pide al ayudante que olvide la última descarga y consulta; la herramienta
+const YT_BUSY = ['esperando', 'instalando', 'video', 'audio', 'uniendo', 'convirtiendo'];
+// «Limpiar todo» también le pide al ayudante que olvide las descargas terminadas y la última consulta; la herramienta
 // espera esa respuesta antes de volver a preguntarle, para no mostrarlas otra vez.
 let ytForgetting = null;
 
@@ -7324,12 +7328,13 @@ tool({
     let timer = 0;
     let online = null;
     let outdated = false;
-    let job = null;
+    let jobs = [];         // las descargas del ayudante, de la más reciente a la más antigua
     let info = null;       // la consulta que se muestra (la última pedida)
     let infoId = '';       // id de la consulta en curso en el ayudante
     let searched = '';     // dirección de esa consulta
     let altura = 0;        // calidad de video elegida para el video actual
-    const busy = () => !!job && YT_BUSY.includes(job.fase);
+    const busy = () => jobs.some(j => YT_BUSY.includes(j.fase));
+    let sending = false;   // hay un «Descargar» en camino al ayudante
     const searching = () => !!info && (info.fase === 'buscando' || info.fase === 'instalando');
     const code = t => h('code', { class: 'mono', text: t });
 
@@ -7365,19 +7370,15 @@ tool({
     const choose = h('div', { class: 'yt-choose' }, tipo, opts, optsNote, row(go));
     const quality = panel('Calidad', card, infoMeter, infoStatus, choose);
 
-    /* --- Descarga --- */
-    const phase = h('b', { class: 'yt-phase' });
-    const title = h('p', { class: 'yt-title' });
-    const bar = h('i', { style: 'width:0' });
-    const meter = h('div', { class: 'meter yt-meter' }, bar);
-    const detail = h('p', { class: 'note' });
-    const result = statusLine();
-    const cancelBtn = btn('Cancelar', async () => {
-      try { showJob((await ayudante('/cancelar', {})).trabajo); } catch (e) { toast(e.message); }
+    /* --- Descargas (varias a la vez) --- */
+    const jobList = h('div', { class: 'yt-jobs' });
+    const jobsNote = h('p', { class: 'note' });
+    const clearDone = btn('Quitar las terminadas', async () => {
+      try { showJobs(await ayudante('/quitar', {})); } catch (e) { toast(e.message); }
     }, { icon: 'clear', small: true });
-    // Para ir al archivo está solo el botón de carpeta de cada descarga en «Descargados».
-    const cancelRow = row(cancelBtn);
-    const progress = panel('Descarga', title, phase, meter, detail, result, cancelRow);
+    const clearRow = row(clearDone);
+    const progress = panel('Descargas', jobList, jobsNote, clearRow);
+    const jobRows = new Map();
 
     const histList = h('ul', { class: 'list' });
     const history = panel('Descargados', histList);
@@ -7401,10 +7402,10 @@ tool({
       setup.hidden = v;
       form.classList.toggle('yt-off', !v);
       if (estado) {
-        outdated = !(parseFloat(estado.version) >= 1.1);
+        outdated = !(parseFloat(estado.version) >= 1.4);
         if (estado.carpeta) where.textContent = `Se guarda en ${estado.carpeta}.`;
       }
-      if (v && outdated) urlStatus.show('Tu ayudante es de una versión anterior: ciérralo y vuelve a abrir navaja-ayudante.cmd para poder elegir la calidad.', 'bad');
+      if (v && outdated) urlStatus.show('Tu ayudante es de una versión anterior: ciérralo y vuelve a abrir navaja-ayudante.cmd para poder bajar varios videos a la vez.', 'bad');
       paintForm();
     }
 
@@ -7463,7 +7464,7 @@ tool({
 
     function paintGo() {
       const ready = info && info.fase === 'listo';
-      go.disabled = !online || outdated || busy() || !ready;
+      go.disabled = !online || outdated || sending || !ready;
       goText.textContent = ready ? `Descargar ${choice().label}` : 'Descargar';
     }
 
@@ -7507,43 +7508,93 @@ tool({
     }
     const searchSoon = debounce(() => search(false), 600);
 
-    function showJob(j) {
-      job = j && j.fase !== 'ninguno' ? j : null;
-      progress.hidden = !job;
-      paintForm();
-      if (!job) return;
+    const YT_LABELS = {
+      instalando: j => `Preparando: instalando ${j.paquete || 'las herramientas'} (solo la primera vez)…`,
+      esperando: j => `En cola${j.puesto ? ` (${j.puesto}.º)` : ''}: empieza cuando termine otra descarga`,
+      video: 'Bajando la imagen…', audio: 'Bajando el sonido…', uniendo: 'Uniendo imagen y sonido…', convirtiendo: 'Convirtiendo a MP3…',
+      listo: 'Listo', error: 'No se pudo descargar', cancelado: 'Cancelado',
+    };
+
+    // Cada descarga tiene su fila, que se actualiza en su sitio (así el botón de cancelar no se rehace en cada consulta).
+    function jobRow(id) {
+      const phase = h('b', { class: 'yt-phase' });
+      const title = h('p', { class: 'yt-title' });
+      const bar = h('i', { style: 'width:0' });
+      const meter = h('div', { class: 'meter yt-meter' }, bar);
+      const detail = h('p', { class: 'note' });
+      const result = statusLine();
+      const cancel = btn('', async () => {
+        cancel.disabled = true;
+        try { showJob((await ayudante('/cancelar', { id })).trabajo); } catch (e) { toast(e.message); }
+        cancel.disabled = false;
+      }, { icon: 'clear', small: true, title: 'Cancelar esta descarga' });
+      const el = h('div', { class: 'yt-job' }, h('div', { class: 'yt-job-head' }, title, cancel), phase, meter, detail, result);
+      return { el, phase, title, bar, meter, detail, result, cancel };
+    }
+
+    function paintJob(r, job) {
+      const active = YT_BUSY.includes(job.fase);
+      const running = active && job.fase !== 'esperando';
       const pct = Math.max(0, Math.min(100, Number(job.porcentaje) || 0));
-      const labels = {
-        instalando: `Preparando: instalando ${job.paquete || 'las herramientas'} (solo la primera vez)…`,
-        video: 'Bajando la imagen…', audio: 'Bajando el sonido…', uniendo: 'Uniendo imagen y sonido…', convirtiendo: 'Convirtiendo a MP3…',
-        listo: 'Listo', error: 'No se pudo descargar', cancelado: 'Cancelado',
-      };
-      phase.textContent = labels[job.fase] || job.fase;
-      title.textContent = [job.titulo || job.url || '', job.calidad].filter(Boolean).join(' · ');
-      const indeterminate = ['instalando', 'uniendo', 'convirtiendo'].includes(job.fase) || (!pct && busy());
-      meter.classList.toggle('busy', indeterminate);
-      meter.hidden = !busy() && job.fase !== 'listo';
-      bar.style.width = `${job.fase === 'listo' || indeterminate ? 100 : pct}%`;
-      bar.style.background = job.fase === 'listo' ? 'var(--ok)' : 'var(--c)';
+      const label = YT_LABELS[job.fase];
+      r.phase.textContent = typeof label === 'function' ? label(job) : label || job.fase;
+      r.title.textContent = [job.titulo || job.url || '', job.calidad].filter(Boolean).join(' · ');
+      const indeterminate = ['instalando', 'uniendo', 'convirtiendo'].includes(job.fase) || (!pct && running);
+      r.meter.classList.toggle('busy', indeterminate);
+      r.meter.hidden = !running && job.fase !== 'listo';
+      r.bar.style.width = `${job.fase === 'listo' || indeterminate ? 100 : pct}%`;
+      r.bar.style.background = job.fase === 'listo' ? 'var(--ok)' : 'var(--c)';
       const bits = [];
       if ((job.fase === 'video' || job.fase === 'audio') && pct) {
         bits.push(`${pct.toFixed(1).replace('.', ',')} %`);
         if (job.velocidad && !/unknown|N\/A/i.test(job.velocidad)) bits.push(job.velocidad.replace('MiB', 'MB').replace('KiB', 'KB'));
         if (job.eta && !/unknown|N\/A/i.test(job.eta)) bits.push(`quedan ${job.eta}`);
       }
-      detail.textContent = bits.join(' · ');
-      detail.hidden = !bits.length;
-      if (job.fase === 'listo') result.show(job.archivo ? `Guardado: ${job.archivo.split('\\').pop()}` : 'Guardado.', 'ok');
-      else if (job.fase === 'error') result.show(job.error || 'Error desconocido.', 'bad');
-      else result.show('');
-      cancelRow.hidden = !busy();
-      if (job.fase === 'listo' && job.archivo) {
-        const list = ctx.get('hist', []);
-        if (!list.some(it => it.id === job.id)) {
-          ctx.set('hist', [{ id: job.id, titulo: job.titulo, calidad: job.calidad, archivo: job.archivo, fecha: Date.now() }, ...list].slice(0, 10));
-          paintHistory();
-        }
+      r.detail.textContent = bits.join(' · ');
+      r.detail.hidden = !bits.length;
+      if (job.fase === 'listo') r.result.show(job.archivo ? `Guardado: ${job.archivo.split('\\').pop()}` : 'Guardado.', 'ok');
+      else if (job.fase === 'error') r.result.show(job.error || 'Error desconocido.', 'bad');
+      else r.result.show('');
+      r.cancel.hidden = !active;
+    }
+
+    function remember(job) {
+      if (job.fase !== 'listo' || !job.archivo) return;
+      const list = ctx.get('hist', []);
+      if (list.some(it => it.id === job.id)) return;
+      ctx.set('hist', [{ id: job.id, titulo: job.titulo, calidad: job.calidad, archivo: job.archivo, fecha: Date.now() }, ...list].slice(0, 30));
+      paintHistory();
+    }
+
+    // La lista entera que entrega el ayudante (/trabajos).
+    function showJobs(data) {
+      jobs = (data && data.trabajos) || [];
+      const ids = new Set(jobs.map(j => j.id));
+      for (const id of jobRows.keys()) if (!ids.has(id)) jobRows.delete(id);
+      for (const j of jobs) {
+        if (!jobRows.has(j.id)) jobRows.set(j.id, jobRow(j.id));
+        paintJob(jobRows.get(j.id), j);
+        remember(j);
       }
+      jobList.replaceChildren(...jobs.map(j => jobRows.get(j.id).el));
+      progress.hidden = !jobs.length;
+      const running = jobs.filter(j => YT_BUSY.includes(j.fase) && j.fase !== 'esperando').length;
+      const waiting = jobs.filter(j => j.fase === 'esperando').length;
+      if (data && data.maximo) maxAtOnce = data.maximo;
+      jobsNote.textContent = running || waiting
+        ? `${running} bajando${waiting ? ` y ${waiting} en cola` : ''}. Se bajan hasta ${maxAtOnce} a la vez; puedes seguir añadiendo videos.`
+        : '';
+      jobsNote.hidden = !jobsNote.textContent;
+      clearRow.hidden = !jobs.some(j => !YT_BUSY.includes(j.fase));
+      paintForm();
+    }
+    let maxAtOnce = 3;
+
+    // Una sola descarga (al empezarla o cancelarla): se mete en la lista sin esperar a la siguiente consulta.
+    function showJob(j) {
+      if (!j || j.fase === 'ninguno') return;
+      const known = jobs.some(x => x.id === j.id);
+      showJobs({ trabajos: known ? jobs.map(x => x.id === j.id ? j : x) : [j, ...jobs] });
     }
 
     async function tick() {
@@ -7564,7 +7615,7 @@ tool({
           const i = await ayudante('/info');
           if (i.id === infoId) showInfo(i);
         }
-        showJob(await ayudante('/trabajo'));
+        showJobs(await ayudante('/trabajos'));
       } catch (e) {
         if (e.offline) { if (online !== false) setOnline(false); }
       }
@@ -7572,20 +7623,25 @@ tool({
     }
 
     async function start() {
-      if (busy() || !info || info.fase !== 'listo') return;
+      if (sending || !info || info.fase !== 'listo') return;
       const c = choice();
       const req = { url: info.url, tipo: c.tipo };
       if (c.altura) req.altura = c.altura;
       if (c.formato) req.formato = c.formato;
       if (c.kbps) req.kbps = c.kbps;
-      go.disabled = true;
+      sending = true;
+      paintGo();
       try {
-        showJob(await ayudante('/descargar', req));
+        const j = await ayudante('/descargar', req);
+        showJob(j);
+        toast(j.fase === 'esperando' ? 'Añadido a la cola de descargas' : 'Descarga en marcha: puedes pegar otro video');
       } catch (e) {
-        if (e.status === 409 && e.data && e.data.trabajo) { showJob(e.data.trabajo); toast('Ya hay una descarga en curso'); }
+        if (e.status === 409 && e.data && e.data.trabajo) { showJob(e.data.trabajo); toast(e.message); }
+        else if (e.status === 409) toast(e.message);
         else if (e.offline) setOnline(false);
         else toast(e.message);
       }
+      sending = false;
       paintForm();
       clearTimeout(timer);
       timer = setTimeout(tick, 400);
