@@ -1,8 +1,8 @@
 ﻿# Ayudante de la Navaja suiza
 #
 # La Navaja es una página web y el navegador no le deja ejecutar programas. Este ayudante escucha
-# solo en 127.0.0.1 y hace por ella lo que una página no puede: descargar videos de YouTube (varios a la vez) con
-# yt-dlp y FFmpeg, que instala con winget la primera vez que hacen falta.
+# solo en 127.0.0.1 y hace por ella lo que una página no puede: descargar videos de YouTube y Facebook (varios a la vez)
+# con yt-dlp y FFmpeg, que instala con winget la primera vez que hacen falta.
 #
 #   navaja-ayudante.cmd               lo abre (déjalo minimizado mientras uses la Navaja)
 #   navaja-ayudante.cmd -Instalar     además hace que se abra solo, oculto, al iniciar Windows
@@ -13,7 +13,7 @@
 param([switch]$Instalar, [switch]$Desinstalar)
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.4'
+$Version = '1.5'
 $Puerto = 47823
 $Datos = Join-Path $env:LOCALAPPDATA 'NavajaAyudante'
 $Atajo = Join-Path ([Environment]::GetFolderPath('Startup')) 'Ayudante de la Navaja.lnk'
@@ -32,7 +32,7 @@ if ($Instalar) {
   $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
   $lnk.WorkingDirectory = $PSScriptRoot
   $lnk.WindowStyle = 7
-  $lnk.Description = 'Ayudante de la Navaja suiza (descargas de YouTube)'
+  $lnk.Description = 'Ayudante de la Navaja suiza (descargas de YouTube y Facebook)'
   $lnk.Save()
   Write-Host 'Listo: el ayudante se abrirá solo al iniciar Windows.'
 }
@@ -51,7 +51,22 @@ function Get-CarpetaDescargas {
   } catch { }
   return Join-Path $env:USERPROFILE 'Downloads'
 }
-$Carpeta = Join-Path (Get-CarpetaDescargas) 'YouTube'
+$Descargas = Get-CarpetaDescargas
+
+# Cada sitio tiene su regla de direcciones y su carpeta dentro de Descargas. Las reglas son las mismas que
+# usa la Navaja: direcciones de un video, sin espacios ni comillas.
+$Sitios = [ordered]@{
+  youtube = @{
+    nombre = 'YouTube'; carpeta = (Join-Path $Descargas 'YouTube')
+    re = '^https?://((www|m|music)\.)?youtube\.com/(watch\?[^\s"''<>`]*v=[\w-]{6,}|shorts/[\w-]{6,}|live/[\w-]{6,}|embed/[\w-]{6,})[^\s"''<>`]*$|^https?://youtu\.be/[\w-]{6,}[^\s"''<>`]*$'
+  }
+  facebook = @{
+    nombre = 'Facebook'; carpeta = (Join-Path $Descargas 'Facebook')
+    re = '^https?://((www|m|web|mbasic)\.)?facebook\.com/(watch/?(live/?)?\?[^\s"''<>`]*v=\d+|reel/\d+|share/[vr]/[\w-]+|[\w.-]+/videos/([\w.-]+/)?\d+|video\.php\?[^\s"''<>`]*v=\d+|[\w.-]+/posts/[\w-]+|groups/[\w.-]+/(permalink|posts)/\d+|story\.php\?[^\s"''<>`]*story_fbid=)[^\s"''<>`]*$|^https?://fb\.watch/[\w-]+/?[^\s"''<>`]*$'
+  }
+}
+$Carpeta = $Sitios.youtube.carpeta
+function Get-Sitio($s) { if ($s -is [string] -and $Sitios.Contains($s)) { return $s } return $null }
 
 # ---------- Procesos con salida capturada ----------
 
@@ -188,16 +203,14 @@ $Paquetes = @{ 'yt-dlp.yt-dlp' = 'yt-dlp'; 'Gyan.FFmpeg' = 'FFmpeg' }
 
 # ---------- Piezas comunes de la consulta y la descarga ----------
 
-# Misma regla que la Navaja: un video de youtube.com o youtu.be, sin espacios ni comillas.
-$UrlYouTube = '^https?://((www|m|music)\.)?youtube\.com/(watch\?[^\s"''<>`]*v=[\w-]{6,}|shorts/[\w-]{6,}|live/[\w-]{6,}|embed/[\w-]{6,})[^\s"''<>`]*$|^https?://youtu\.be/[\w-]{6,}[^\s"''<>`]*$'
 $SinWinget = 'Falta winget («Instalador de aplicación» de Microsoft Store), que hace falta para instalar yt-dlp y FFmpeg.'
 
-# La dirección lista para yt-dlp, o $null si no es de un video de YouTube.
-function ConvertTo-UrlYouTube($url) {
+# La dirección lista para yt-dlp, o $null si no es de un video del sitio.
+function ConvertTo-UrlVideo($url, [string]$sitio) {
   if (-not ($url -is [string])) { return $null }
   $url = $url.Trim()
   if ($url -notmatch '^https?://') { $url = "https://$url" }
-  if ($url -notmatch $UrlYouTube) { return $null }
+  if ($url -notmatch $Sitios[$sitio].re) { return $null }
   return $url
 }
 
@@ -248,18 +261,24 @@ function Stop-Proceso($proc) {
 }
 
 # El error de yt-dlp, en español cuando es de los más comunes.
-function Get-ErrorYtDlp($p, [int]$codigo) {
+function Get-ErrorYtDlp($p, [int]$codigo, [string]$sitio = 'youtube') {
+  $nombre = $Sitios[$sitio].nombre
   $msg = $p.Error
   if (-not $msg) { $msg = ($p.Ultimas() | Select-Object -Last 1) }
   if (-not $msg) { $msg = "yt-dlp terminó con el código $codigo." }
   $msg = $msg -replace '^ERROR:\s*', '' -replace '^\[[^\]]+\]\s*[\w-]+:\s*', ''
+  if ($sitio -eq 'facebook') {
+    if ($msg -match 'log ?in|logged|cookies|Cannot parse data|No video formats found|login_required') { return 'Facebook no deja ver este video sin iniciar sesión: solo se pueden bajar videos públicos.' }
+    if ($msg -match 'Unsupported URL') { return 'Esa publicación de Facebook no tiene un video que se pueda bajar.' }
+    if ($msg -match 'not available|isn.t available|content.*unavailable') { return 'El video no está disponible (puede haberse borrado o ser privado).' }
+  }
   if ($msg -match 'not a bot') { return 'YouTube está pidiendo confirmar que no eres un robot y bloquea las descargas desde esta conexión. Suele pasar con VPN, redes de empresa o tras muchas descargas seguidas: prueba más tarde o desde otra red.' }
   if ($msg -match 'Private video') { return 'El video es privado.' }
   if ($msg -match 'Video unavailable|This video is unavailable') { return 'El video no está disponible (puede haberse borrado o estar bloqueado en tu país).' }
   if ($msg -match 'confirm your age|age-restricted') { return 'El video tiene restricción de edad y YouTube exige iniciar sesión para verlo.' }
   if ($msg -match 'members-only|Join this channel') { return 'El video es solo para miembros del canal.' }
   if ($msg -match 'Requested format is not available') { return 'Esa calidad ya no está disponible para este video. Busca el video otra vez y elige otra.' }
-  if ($msg -match 'Unable to download|getaddrinfo|timed out|Connection') { return "No se pudo conectar con YouTube. Revisa tu conexión a internet. ($msg)" }
+  if ($msg -match 'Unable to download|getaddrinfo|timed out|Connection') { return "No se pudo conectar con $nombre. Revisa tu conexión a internet. ($msg)" }
   return $msg
 }
 
@@ -271,7 +290,7 @@ function Get-InfoData {
   $i = $script:Info
   if (-not $i) { return @{ fase = 'ninguno' } }
   return @{
-    id = $i.id; url = $i.url; fase = $i.fase; paquete = $i.paquete; error = $i.error
+    id = $i.id; url = $i.url; sitio = $i.sitio; fase = $i.fase; paquete = $i.paquete; error = $i.error
     titulo = $i.titulo; canal = $i.canal; duracion = $i.duracion; miniatura = $i.miniatura
     calidades = @($i.calidades); audioBytes = $i.audioBytes; audioCodec = $i.audioCodec; audioKbps = $i.audioKbps
   }
@@ -281,12 +300,12 @@ function Stop-Info {
   if ($script:Info) { Stop-Proceso $script:Info.proc; $script:Info.proc = $null }
 }
 
-function Start-Info($url) {
-  $u = ConvertTo-UrlYouTube $url
-  if (-not $u) { return @(400, @{ error = 'Esa dirección no es de un video de YouTube.' }) }
+function Start-Info($url, [string]$sitio) {
+  $u = ConvertTo-UrlVideo $url $sitio
+  if (-not $u) { return @(400, @{ error = "Esa dirección no es de un video de $($Sitios[$sitio].nombre)." }) }
   Stop-Info
   $script:Info = @{
-    id = (New-Id); url = $u; fase = 'buscando'; cola = @(Get-Faltan); proc = $null; paquete = $null; instalandoId = $null; error = $null
+    id = (New-Id); url = $u; sitio = $sitio; fase = 'buscando'; cola = @(Get-Faltan); proc = $null; paquete = $null; instalandoId = $null; error = $null
     titulo = $null; canal = $null; duracion = 0; miniatura = $null; calidades = @(); audioBytes = 0
   }
   Step-Info
@@ -302,7 +321,7 @@ function Step-Info {
   $i.paquete = $null
   $argv = @(
     '--no-playlist', '--skip-download', '--encoding', 'utf-8',
-    '--print', '%(.{title,channel,duration,thumbnail})j',
+    '--print', '%(.{title,channel,uploader,duration,thumbnail})j',
     '--print', '%(formats.:.{format_id,height,fps,vcodec,acodec,abr,filesize,filesize_approx,tbr})j',
     '--', $i.url)
   $i.proc = New-Object NavajaProceso($yt, (Join-Args $argv))
@@ -321,7 +340,7 @@ function Update-Info {
   $salida = @($p.Salida())
   $lineaMeta = $salida | Where-Object { $_.StartsWith('{') } | Select-Object -First 1
   $lineaFormatos = $salida | Where-Object { $_.StartsWith('[{') } | Select-Object -First 1
-  if ($codigo -ne 0 -or -not $lineaMeta -or -not $lineaFormatos) { Set-Fallo $i (Get-ErrorYtDlp $p $codigo); return }
+  if ($codigo -ne 0 -or -not $lineaMeta -or -not $lineaFormatos) { Set-Fallo $i (Get-ErrorYtDlp $p $codigo $i.sitio); return }
   try {
     $meta = $lineaMeta | ConvertFrom-Json
     # En PowerShell 5.1, ConvertFrom-Json entrega la lista entera como un solo objeto: hay que desenvolverla.
@@ -368,9 +387,16 @@ function Update-Info {
         bytes = $(if ($v) { [int64]($v + $(if ($conAudio) { 0 } else { $audio })) } else { 0 })
       }
     } | Sort-Object altura -Descending)
+  # Sin formatos con altura (Facebook a veces solo da «hd» y «sd», ya unidos): se ofrecen esos dos.
+  if (-not $calidades.Count) {
+    $calidades = @($formatos | Where-Object { $_.format_id -match '^(hd|sd)$' } | Sort-Object { $_.format_id -ne 'hd' } | ForEach-Object {
+        $v = & $peso $_
+        [pscustomobject]@{ altura = 0; fps = 0; formato = [string]$_.format_id; nombre = ([string]$_.format_id).ToUpperInvariant(); codec = ''; kbps = 0; bytes = [int64]$v }
+      })
+  }
 
   $i.titulo = $meta.title
-  $i.canal = $meta.channel
+  $i.canal = $(if ($meta.channel) { $meta.channel } else { $meta.uploader })
   $i.duracion = $dur
   $i.miniatura = $meta.thumbnail
   $i.calidades = $calidades
@@ -401,24 +427,29 @@ function Step-Descarga($j) {
   $ff = Find-FFmpeg
   if (-not $yt) { Set-Fallo $j 'No se encontró yt-dlp después de instalarlo.'; return }
   if (-not $ff) { Set-Fallo $j 'No se encontró FFmpeg después de instalarlo.'; return }
-  New-Item -ItemType Directory -Force -Path $Carpeta | Out-Null
+  New-Item -ItemType Directory -Force -Path $j.carpeta | Out-Null
   New-Item -ItemType Directory -Force -Path $j.temp | Out-Null
+  # En Facebook el título suele ser el texto entero de la publicación: se acorta para que el nombre quepa.
+  $titulo = if ($j.sitio -eq 'facebook') { '%(title).90B' } else { '%(title)s' }
   foreach ($f in @($j.archivoTxt, $j.tituloTxt)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
   if ($j.tipo -eq 'audio') {
     $formato = @(
       '-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', "$($j.kbps)K",
       '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg',
-      '-o', "%(title)s [%(id)s] $($j.kbps)kbps.%(ext)s")
+      '-o', "$titulo [%(id)s] $($j.kbps)kbps.%(ext)s")
   } else {
     $f = if ($j.altura) { "bv*[height<=$($j.altura)]+ba/b[height<=$($j.altura)]/bv*+ba/b" } else { 'bv*+ba/b' }
     if ($j.formato) { $f = "$($j.formato)+ba/$f" }
-    $formato = @('-f', $f, '--merge-output-format', 'mkv', '-o', '%(title)s [%(id)s] %(height)sp.%(ext)s')
+    # «hd» o «sd» de Facebook: ya traen el sonido y no tienen altura, así que el nombre lleva la etiqueta.
+    $nombre = '%(height)sp'
+    if ($j.formato -and -not $j.altura) { $f = "$($j.formato)/$f"; $nombre = $j.calidad }
+    $formato = @('-f', $f, '--merge-output-format', 'mkv', '-o', "$titulo [%(id)s] $nombre.%(ext)s")
   }
   # Cada descarga trabaja en su propia carpeta temporal: dos descargas del mismo video en calidades
   # distintas comparten el archivo de sonido intermedio y, sin esto, se pisarían.
   $argv = @('--ffmpeg-location', $ff) + $formato + @(
     '--no-playlist', '--newline', '--no-mtime', '--no-simulate', '--encoding', 'utf-8',
-    '-P', $Carpeta, '-P', "temp:$($j.temp)",
+    '-P', $j.carpeta, '-P', "temp:$($j.temp)",
     '--progress-template', 'download:NAVAJA|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     '--print-to-file', 'before_dl:%(title)s', $j.tituloTxt,
     '--print-to-file', 'after_move:filepath', $j.archivoTxt,
@@ -489,7 +520,7 @@ function Update-Job($j) {
     $j.proc = $null
     Write-Host "  Listo: $archivo"
   } else {
-    Set-Fallo $j (Get-ErrorYtDlp $p $codigo)
+    Set-Fallo $j (Get-ErrorYtDlp $p $codigo $j.sitio)
   }
   Clear-Job $j
 }
@@ -500,8 +531,8 @@ function Stop-Descarga($j) {
   # Borra lo que quedó a medias de esta descarga (solo dentro de la carpeta de descargas).
   if ($j.fase -ne 'instalando' -and $j.proc) {
     foreach ($d in $j.proc.Destinos()) {
-      $full = if ([IO.Path]::IsPathRooted($d)) { $d } else { Join-Path $Carpeta $d }
-      if (-not $full.StartsWith($Carpeta + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+      $full = if ([IO.Path]::IsPathRooted($d)) { $d } else { Join-Path $j.carpeta $d }
+      if (-not $full.StartsWith($j.carpeta + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
       $temp = Join-Path ([IO.Path]::GetDirectoryName($full)) ([IO.Path]::GetFileNameWithoutExtension($full) + '.temp' + [IO.Path]::GetExtension($full))
       # Para el MP3, yt-dlp guarda la miniatura junto al archivo antes de meterla como carátula.
       $base = Join-Path ([IO.Path]::GetDirectoryName($full)) ([IO.Path]::GetFileNameWithoutExtension($full))
@@ -525,7 +556,7 @@ function Get-JobInfo($j) {
     $puesto = [array]::IndexOf($espera, $j) + 1
   }
   return @{
-    id = $j.id; url = $j.url; fase = $j.fase; paquete = $j.paquete; tipo = $j.tipo; calidad = $j.calidad
+    id = $j.id; url = $j.url; sitio = $j.sitio; fase = $j.fase; paquete = $j.paquete; tipo = $j.tipo; calidad = $j.calidad
     porcentaje = $j.porcentaje; velocidad = $j.velocidad; eta = $j.eta; puesto = $puesto
     titulo = $j.titulo; archivo = $j.archivo; error = $j.error
   }
@@ -538,16 +569,19 @@ function Get-JobsInfo {
   return @{ trabajos = $lista; maximo = $MaxSimultaneas }
 }
 
-# Olvida las descargas terminadas; con $Mantener deja las más recientes.
-function Remove-Terminadas([int]$Mantener = 0) {
-  $fin = @($script:Jobs | Where-Object { -not (Test-Activo $_) })
+# Olvida las descargas terminadas (todas, o solo las de un sitio); con $Mantener deja las más recientes.
+function Remove-Terminadas([int]$Mantener = 0, [string]$Sitio = '') {
+  $fin = @($script:Jobs | Where-Object { -not (Test-Activo $_) -and (-not $Sitio -or $_.sitio -eq $Sitio) })
   $sobran = $fin.Count - $Mantener
   for ($k = 0; $k -lt $sobran; $k++) { $script:Jobs.Remove($fin[$k]) }
 }
 
 function Start-Descarga($json) {
-  $url = ConvertTo-UrlYouTube $json.url
-  if (-not $url) { return @(400, @{ error = 'Esa dirección no es de un video de YouTube.' }) }
+  # Sin «sitio», YouTube: así sigue funcionando una Navaja anterior.
+  $sitio = if ($null -eq $json.sitio) { 'youtube' } else { Get-Sitio $json.sitio }
+  if (-not $sitio) { return @(400, @{ error = 'Sitio no admitido.' }) }
+  $url = ConvertTo-UrlVideo $json.url $sitio
+  if (-not $url) { return @(400, @{ error = "Esa dirección no es de un video de $($Sitios[$sitio].nombre)." }) }
   $tipo = if ($json.tipo) { $json.tipo } else { 'video' }
   if (@('video', 'audio') -notcontains $tipo) { return @(400, @{ error = 'El tipo debe ser video o audio.' }) }
   $altura = $null
@@ -567,14 +601,14 @@ function Start-Descarga($json) {
     if (@(128, 192, 320) -notcontains $kbps) { return @(400, @{ error = 'La calidad del MP3 debe ser 128, 192 o 320 kbps.' }) }
     $kbps = [int]$kbps
   }
-  $calidad = if ($tipo -eq 'audio') { "MP3 $kbps kbps" } elseif ($altura) { "${altura}p" } else { 'Mejor calidad' }
+  $calidad = if ($tipo -eq 'audio') { "MP3 $kbps kbps" } elseif ($altura) { "${altura}p" } elseif ($formato -match '^(hd|sd)$') { $formato.ToUpperInvariant() } else { 'Mejor calidad' }
   # El mismo video en la misma calidad daría el mismo archivo: no se baja dos veces a la vez.
   $igual = $script:Jobs | Where-Object { (Test-Activo $_) -and $_.url -eq $url -and $_.calidad -eq $calidad } | Select-Object -First 1
   if ($igual) { return @(409, @{ error = 'Ese video ya se está descargando en esa calidad.'; trabajo = (Get-JobInfo $igual) }) }
   if (@($script:Jobs | Where-Object { Test-Activo $_ }).Count -ge 20) { return @(409, @{ error = 'Ya hay 20 descargas pendientes: espera a que terminen algunas.' }) }
   $id = New-Id
   $j = @{
-    id = $id; url = $url; tipo = $tipo; altura = $altura; formato = $formato; kbps = $kbps; calidad = $calidad
+    id = $id; url = $url; sitio = $sitio; carpeta = $Sitios[$sitio].carpeta; tipo = $tipo; altura = $altura; formato = $formato; kbps = $kbps; calidad = $calidad
     fase = 'esperando'; cola = @(); proc = $null; paquete = $null; instalandoId = $null
     porcentaje = 0; velocidad = ''; eta = ''; titulo = $null; archivo = $null; error = $null
     archivoTxt = (Join-Path $Datos "$id-archivo.txt"); tituloTxt = (Join-Path $Datos "$id-titulo.txt"); temp = (Join-Path $Temporales $id)
@@ -651,7 +685,7 @@ function Invoke-Ruta($req) {
   if ($req.metodo -eq 'OPTIONS') { return @(204, $null) }
   if ($req.metodo -eq 'GET') {
     switch ($req.ruta) {
-      '/estado' { return @(200, @{ app = 'navaja-ayudante'; version = $Version; ytdlp = (Find-YtDlp); ffmpeg = (Find-FFmpeg); winget = [bool](Find-WinGet); carpeta = $Carpeta }) }
+      '/estado' { return @(200, @{ app = 'navaja-ayudante'; version = $Version; ytdlp = (Find-YtDlp); ffmpeg = (Find-FFmpeg); winget = [bool](Find-WinGet); carpeta = $Carpeta; carpetas = @{ youtube = $Sitios.youtube.carpeta; facebook = $Sitios.facebook.carpeta } }) }
       '/trabajos' { return @(200, (Get-JobsInfo)) }
       '/info' { return @(200, (Get-InfoData)) }
       default { return @(404, @{ error = 'No existe.' }) }
@@ -671,7 +705,9 @@ function Invoke-Ruta($req) {
     }
     '/info' {
       if (-not $json -or -not ($json.url -is [string])) { return @(400, @{ error = 'Falta la dirección del video.' }) }
-      return Start-Info $json.url
+      $sitio = if ($null -eq $json.sitio) { 'youtube' } else { Get-Sitio $json.sitio }
+      if (-not $sitio) { return @(400, @{ error = 'Sitio no admitido.' }) }
+      return Start-Info $json.url $sitio
     }
     '/cancelar' {
       $j = if ($json -and $json.id -is [string]) { Find-Job $json.id } else { $null }
@@ -681,23 +717,27 @@ function Invoke-Ruta($req) {
       return @(200, @{ cancelado = $c; trabajo = (Get-JobInfo $j) })
     }
     '/quitar' {
-      # Quita de la lista las descargas que ya terminaron.
-      Remove-Terminadas
+      # Quita de la lista las descargas que ya terminaron (las de un sitio, si se indica).
+      Remove-Terminadas 0 ([string](Get-Sitio $json.sitio))
       return @(200, (Get-JobsInfo))
     }
     '/olvidar' {
       # «Limpiar todo» de la Navaja: olvida las descargas terminadas y la última consulta, salvo lo que esté en marcha.
-      Remove-Terminadas
-      if ($script:Info -and $script:Info.fase -ne 'instalando') { Stop-Info; $script:Info = $null }
+      $sitio = [string](Get-Sitio $json.sitio)
+      Remove-Terminadas 0 $sitio
+      if ($script:Info -and $script:Info.fase -ne 'instalando' -and (-not $sitio -or $script:Info.sitio -eq $sitio)) { Stop-Info; $script:Info = $null }
       return @(200, @{ ok = $true })
     }
     '/abrir' {
-      New-Item -ItemType Directory -Force -Path $Carpeta | Out-Null
+      $sitio = Get-Sitio $json.sitio
+      $dir = if ($sitio) { $Sitios[$sitio].carpeta } else { $Carpeta }
+      New-Item -ItemType Directory -Force -Path $dir | Out-Null
       $a = if ($json -and $json.archivo -is [string]) { $json.archivo } else { $null }
-      if ($a -and $a.StartsWith($Carpeta + '\', [StringComparison]::OrdinalIgnoreCase) -and $a -notmatch '\.\.' -and (Test-Path -LiteralPath $a -PathType Leaf)) {
+      $dentro = $a -and @($Sitios.Values | Where-Object { $a.StartsWith($_.carpeta + '\', [StringComparison]::OrdinalIgnoreCase) }).Count
+      if ($dentro -and $a -notmatch '\.\.' -and (Test-Path -LiteralPath $a -PathType Leaf)) {
         Start-Process explorer.exe -ArgumentList "/select,`"$a`""
       } else {
-        Start-Process explorer.exe -ArgumentList "`"$Carpeta`""
+        Start-Process explorer.exe -ArgumentList "`"$dir`""
       }
       return @(200, @{ ok = $true })
     }
@@ -726,7 +766,7 @@ try { $listener.Start() } catch {
 }
 $Host.UI.RawUI.WindowTitle = 'Ayudante de la Navaja'
 Write-Host "Ayudante de la Navaja $Version listo en http://127.0.0.1:$Puerto"
-Write-Host "Los videos se guardan en $Carpeta"
+Write-Host "Los videos se guardan en $Carpeta y $($Sitios.facebook.carpeta)"
 Write-Host 'Deja esta ventana abierta (puede estar minimizada) mientras uses la Navaja. Ctrl+C la cierra.'
 
 try {

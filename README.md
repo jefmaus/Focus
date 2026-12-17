@@ -15,7 +15,7 @@ Cada aplicación es un único archivo HTML autocontenido, con sus propios datos,
 | [`notas.html`](notas.html) | Apuntes en cuadernos y páginas. Consulta [Notas](#notas). |
 | [`navaja.html`](navaja.html) | Herramientas para tu día en la oficina. Consulta [Navaja suiza](#navaja-suiza). |
 | [`pizarra.html`](pizarra.html) | Pizarra para dibujar y escribir a mano, con historial. Consulta [Pizarra](#pizarra). |
-| [`navaja-ayudante.cmd`](navaja-ayudante.cmd) y [`.ps1`](navaja-ayudante.ps1) | Ayudante local que usa **Descargar de YouTube** de la Navaja. No es una aplicación: se abre con doble clic y se deja minimizado. |
+| [`navaja-ayudante.cmd`](navaja-ayudante.cmd) y [`.ps1`](navaja-ayudante.ps1) | Ayudante local que usan **Descargar de YouTube** y **Descargar de Facebook** de la Navaja. No es una aplicación: se abre con doble clic y se deja minimizado. |
 
 ### Lanzador
 
@@ -244,11 +244,11 @@ El enlace guarda el identificador de la página, no su posición, así que sigue
 | Datos y código | JSON (formatear, minificar, validar, a YAML, JSON ↔ CSV) · Formatear SQL · Visor HTML (pega o abre una página y mírala funcionando, con consola y tamaños de móvil, tablet y escritorio) · Probador de regex · Bases numéricas · Expresiones cron |
 | Generadores | UUID v4/v7 y contraseñas · Código QR (PNG y SVG) · Sorteo y equipos (elegir al azar, grupos y turnos) |
 | Tiempo y color | Timestamp y fechas · Colores (HEX/RGB/HSL y contraste WCAG) |
-| Descargas | Descargar de YouTube (calidad a elegir o solo audio MP3, con el ayudante local) |
+| Descargas | Descargar de YouTube · Descargar de Facebook (calidad a elegir o solo audio MP3, con el ayudante local) |
 
 Ten en cuenta:
 
-- **Todo funciona sin conexión:** los archivos, imágenes y textos se procesan en tu navegador y no se envían a ningún lugar. La única excepción es **Descargar de YouTube**, que necesita internet y el ayudante local.
+- **Todo funciona sin conexión:** los archivos, imágenes y textos se procesan en tu navegador y no se envían a ningún lugar. Las únicas excepciones son **Descargar de YouTube** y **Descargar de Facebook**, que necesitan internet y el ayudante local.
 - **Los tokens son aproximados:** se estiman a partir de los caracteres y las palabras. El número exacto depende del tokenizador de cada modelo.
 - **El JWT no se verifica:** la herramienta solo lee el header y el payload, no comprueba la firma.
 - **Base62 usa el alfabeto `0-9`, `A-Z`, `a-z`:** es el más común. Algunas herramientas ponen las minúsculas antes que las mayúsculas, y con ellas el resultado no coincide.
@@ -269,8 +269,13 @@ Ten en cuenta:
   - La herramienta recuerda el tipo y la calidad que elegiste (si un video no tiene esa calidad, toma la más cercana por debajo) y las últimas 30 descargas. **Limpiar todo** borra todo eso y también la última consulta y las descargas terminadas que muestra la pantalla (las que están en curso siguen).
   - **El ayudante:** el navegador no deja que una página ejecute programas, así que la descarga la hace `navaja-ayudante.cmd`. Ábrelo con doble clic y déjalo minimizado: la Navaja lo detecta sola. Si ejecutas `navaja-ayudante.cmd -Instalar` una vez, se abre solo y oculto al iniciar Windows. `-Desinstalar` quita ese inicio automático.
   - **Por debajo:** el ayudante consulta las calidades con `yt-dlp --print` y descarga con `yt-dlp --ffmpeg-location <bin de FFmpeg>`: para video, `-f "bv*[height<=ALTURA]+ba" --merge-output-format mkv`; para audio, `-x --audio-format mp3 --audio-quality 192K --embed-thumbnail`. Si falta yt-dlp o FFmpeg, la primera consulta lo instala con `winget install yt-dlp.yt-dlp Gyan.FFmpeg`. FFmpeg se busca donde lo deja winget, luego en `C:\Program Files\ffmpeg\bin` y luego en el `PATH`. Si actualizas la Navaja, cierra y vuelve a abrir el ayudante: la página avisa si el que está abierto es de una versión anterior.
-  - **Seguridad:** el ayudante escucha solo en `127.0.0.1:47823`. Atiende solo a la Navaja, ya sea abierta como archivo o servida en `localhost` o `127.0.0.1`, y solo acepta direcciones de videos de YouTube.
+  - **Seguridad:** el ayudante escucha solo en `127.0.0.1:47823`. Atiende solo a la Navaja, ya sea abierta como archivo o servida en `localhost` o `127.0.0.1`, y solo acepta direcciones de videos de YouTube y de Facebook.
   - **Si YouTube bloquea la descarga:** a veces YouTube pide confirmar que no eres un robot y rechaza las descargas desde una conexión, sobre todo con VPN, en redes de empresa o tras muchas descargas seguidas. La herramienta lo avisa. Suele bastar con esperar o probar desde otra red.
+- **Descargar de Facebook:** funciona igual que la de YouTube, con el mismo ayudante (versión 1.5 o posterior). Acepta direcciones de videos y reels (`facebook.com/watch?v=`, `/reel/`, `/videos/`, `/share/v/`, `/share/r/`, publicaciones con video y `fb.watch`).
+  - Solo se pueden bajar **videos públicos**: el ayudante no inicia sesión en Facebook. Si el video es privado, de un grupo cerrado o se borró, la herramienta lo avisa.
+  - Cuando Facebook informa las calidades, se eligen igual que en YouTube (720p, 1080p…). Algunos videos solo traen dos versiones ya unidas, **HD** y **SD**, y entonces se ofrecen esas dos.
+  - Todo queda en `Descargas\Facebook`. Como el título de un video de Facebook suele ser el texto entero de la publicación, en el nombre del archivo se acorta.
+  - Las descargas de YouTube y de Facebook comparten la cola del ayudante (hasta 3 a la vez entre las dos), pero cada herramienta muestra solo las suyas, y **Quitar las terminadas** y **Limpiar todo** solo tocan las de su sitio.
 - **Quitar metadatos no recomprime:** en JPEG, PNG y WebP se eliminan los bloques EXIF, XMP, IPTC, comentarios y textos tal cual, sin tocar los píxeles. El perfil de color se conserva.
 - **El Visor HTML aísla la página:** se muestra en un marco sin acceso a la Navaja ni a tus datos. Los `console.log`, los errores y los `alert` salen en la consola de la herramienta; `localStorage` funciona, pero se borra en cada actualización. Las rutas relativas (imágenes, CSS o scripts junto a tu archivo) no se encuentran, porque la vista previa no sabe en qué carpeta está el archivo: usa direcciones completas o pon el contenido dentro del HTML. Con **Bloquear lo que venga de internet** no se carga nada de fuera.
 - **Guardar archivos:** en Chrome y Edge, los botones **Guardar** (imágenes, `.txt`, `.sql`, `.md`, `.html`, JSON y QR en PNG o SVG) abren la ventana **Guardar como** y el botón queda en «Guardando…» hasta que el archivo se escribe. En otros navegadores se usa la descarga normal: el botón se bloquea 20 s y el mismo archivo pedido otra vez en menos de 30 s se ignora, para no bajar copias.

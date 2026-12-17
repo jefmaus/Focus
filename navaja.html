@@ -7267,16 +7267,19 @@ tool({
 
 /* ===== Descargas ===== */
 
-// Descargar de YouTube: la página no puede ejecutar programas, así que se lo pide al ayudante
-// local (navaja-ayudante.ps1), que escucha solo en 127.0.0.1 y usa yt-dlp y FFmpeg.
+// Descargar de YouTube y de Facebook: la página no puede ejecutar programas, así que se lo pide al
+// ayudante local (navaja-ayudante.ps1), que escucha solo en 127.0.0.1 y usa yt-dlp y FFmpeg.
 const AYUDANTE = 'http://127.0.0.1:47823';
-// Misma regla que el ayudante: un video de youtube.com o youtu.be, sin espacios ni comillas.
+// Mismas reglas que el ayudante: direcciones de un video, sin espacios ni comillas.
 const YT_RE = /^https?:\/\/((www|m|music)\.)?youtube\.com\/(watch\?[^\s"'<>`]*v=[\w-]{6,}|shorts\/[\w-]{6,}|live\/[\w-]{6,}|embed\/[\w-]{6,})[^\s"'<>`]*$|^https?:\/\/youtu\.be\/[\w-]{6,}[^\s"'<>`]*$/;
+const FB_RE = /^https?:\/\/((www|m|web|mbasic)\.)?facebook\.com\/(watch\/?(live\/?)?\?[^\s"'<>`]*v=\d+|reel\/\d+|share\/[vr]\/[\w-]+|[\w.-]+\/videos\/([\w.-]+\/)?\d+|video\.php\?[^\s"'<>`]*v=\d+|[\w.-]+\/posts\/[\w-]+|groups\/[\w.-]+\/(permalink|posts)\/\d+|story\.php\?[^\s"'<>`]*story_fbid=)[^\s"'<>`]*$|^https?:\/\/fb\.watch\/[\w-]+\/?[^\s"'<>`]*$/;
 const normYt = s => { s = s.trim(); return s && !/^https?:\/\//i.test(s) ? `https://${s}` : s; };
 const YT_BUSY = ['esperando', 'instalando', 'video', 'audio', 'uniendo', 'convirtiendo'];
 // «Limpiar todo» también le pide al ayudante que olvide las descargas terminadas y la última consulta; la herramienta
 // espera esa respuesta antes de volver a preguntarle, para no mostrarlas otra vez.
 let ytForgetting = null;
+// Las dos herramientas comparten la consulta y la cola del ayudante; cada una muestra solo lo de su sitio.
+// Una Navaja con ayudante 1.4 puede seguir con YouTube; Facebook necesita el 1.5.
 
 async function ayudante(path, body) {
   const ctl = new AbortController();
@@ -7317,22 +7320,24 @@ function ytDuration(s) {
   return hh ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
 }
 
-tool({
-  id: 'youtube', cat: 'descargas', name: 'Descargar de YouTube', color: '#e62117',
-  desc: 'Pega la dirección de un video, elige la calidad o solo el audio en MP3, y bájalo.',
-  keywords: 'youtube video descargar bajar guardar yt-dlp ffmpeg mkv mp3 audio musica calidad 1080 4k shorts',
-  icon: '<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/>',
-  reset() { ytForgetting = ayudante('/olvidar', {}).catch(() => {}); },
+function videoTool(cfg) {
+  const { sitio, site } = cfg;
+  tool({
+  id: cfg.id, cat: 'descargas', name: `Descargar de ${site}`, color: cfg.color, desc: cfg.desc, keywords: cfg.keywords, icon: cfg.icon,
+  reset() { ytForgetting = ayudante('/olvidar', { sitio }).catch(() => {}); },
   render(body, ctx) {
     let alive = true;
     let timer = 0;
     let online = null;
     let outdated = false;
-    let jobs = [];         // las descargas del ayudante, de la más reciente a la más antigua
+    let jobs = [];         // las descargas de este sitio, de la más reciente a la más antigua
     let info = null;       // la consulta que se muestra (la última pedida)
     let infoId = '';       // id de la consulta en curso en el ayudante
     let searched = '';     // dirección de esa consulta
-    let altura = 0;        // calidad de video elegida para el video actual
+    let altura = 0;        // calidad de video elegida para el video actual (su altura, o su formato si no la tiene)
+    // Facebook a veces solo da dos archivos ya unidos, «hd» y «sd», sin altura: se eligen por su formato.
+    const qKey = q => q.altura || q.formato;
+    const qName = q => q.altura ? ytHeightName(q.altura, q.fps) : q.nombre || q.formato;
     const busy = () => jobs.some(j => YT_BUSY.includes(j.fase));
     let sending = false;   // hay un «Descargar» en camino al ayudante
     const searching = () => !!info && (info.fase === 'buscando' || info.fase === 'instalando');
@@ -7348,7 +7353,7 @@ tool({
       h('p', { class: 'note', text: 'La primera vez se instalan yt-dlp y FFmpeg con winget. Eso solo pasa una vez.' }));
 
     /* --- Dirección --- */
-    const url = input(ctx, 'url', { placeholder: 'https://www.youtube.com/watch?v=…', label: 'Dirección del video' });
+    const url = input(ctx, 'url', { placeholder: cfg.placeholder, label: 'Dirección del video' });
     url.style.fontSize = '1.0625rem';
     const urlStatus = statusLine();
     const searchBtn = btn('Buscar', () => search(true), { icon: 'refresh' });
@@ -7374,7 +7379,7 @@ tool({
     const jobList = h('div', { class: 'yt-jobs' });
     const jobsNote = h('p', { class: 'note' });
     const clearDone = btn('Quitar las terminadas', async () => {
-      try { showJobs(await ayudante('/quitar', {})); } catch (e) { toast(e.message); }
+      try { showJobs(await ayudante('/quitar', outdated ? {} : { sitio })); } catch (e) { toast(e.message); }
     }, { icon: 'clear', small: true });
     const clearRow = row(clearDone);
     const progress = panel('Descargas', jobList, jobsNote, clearRow);
@@ -7384,7 +7389,7 @@ tool({
     const history = panel('Descargados', histList);
 
     async function abrir(archivo) {
-      try { await ayudante('/abrir', archivo ? { archivo } : {}); } catch (e) { toast(e.message); }
+      try { await ayudante('/abrir', archivo ? { archivo, sitio } : { sitio }); } catch (e) { toast(e.message); }
     }
 
     function paintHistory() {
@@ -7402,14 +7407,15 @@ tool({
       setup.hidden = v;
       form.classList.toggle('yt-off', !v);
       if (estado) {
-        outdated = !(parseFloat(estado.version) >= 1.4);
-        if (estado.carpeta) where.textContent = `Se guarda en ${estado.carpeta}.`;
+        outdated = !(parseFloat(estado.version) >= cfg.minVersion);
+        const dir = (estado.carpetas && estado.carpetas[sitio]) || estado.carpeta;
+        if (dir) where.textContent = `Se guarda en ${dir}.`;
       }
-      if (v && outdated) urlStatus.show('Tu ayudante es de una versión anterior: ciérralo y vuelve a abrir navaja-ayudante.cmd para poder bajar varios videos a la vez.', 'bad');
+      if (v && outdated) urlStatus.show(`Tu ayudante es de una versión anterior: ciérralo y vuelve a abrir navaja-ayudante.cmd para ${cfg.needs}.`, 'bad');
       paintForm();
     }
 
-    const validUrl = () => YT_RE.test(normYt(url.value));
+    const validUrl = () => cfg.re.test(normYt(url.value));
     function paintForm() {
       url.disabled = !online;
       searchBtn.disabled = !online || outdated || !validUrl() || searching();
@@ -7420,7 +7426,7 @@ tool({
     function pickHeight(list) {
       if (!list.length) return 0;
       const pref = ctx.get('altura', 0);
-      if (!pref) return list[0].altura;
+      if (!pref || !list[0].altura) return qKey(list[0]);
       return (list.find(q => q.altura <= pref) || list[list.length - 1]).altura;
     }
 
@@ -7439,27 +7445,27 @@ tool({
         opts.replaceChildren(...YT_KBPS.map(k => option(k === kbps, () => { ctx.set('kbps', k); paintOptions(); paintGo(); },
           `${k} kbps`, k === 128 ? 'Básica' : k === 192 ? 'Buena' : 'Máxima', ytSize(info.duracion * k * 1000 / 8))));
         const src = info.audioKbps ? `${info.audioCodec || 'audio'} a unos ${info.audioKbps} kbps` : 'su mejor calidad';
-        optsNote.textContent = `YouTube entrega el sonido en ${src}, y el MP3 se convierte desde ahí. Un MP3 de 320 kbps pierde lo mínimo en esa conversión, pero no puede sonar mejor que el original.`;
+        optsNote.textContent = `${site} entrega el sonido en ${src}, y el MP3 se convierte desde ahí. Un MP3 de 320 kbps pierde lo mínimo en esa conversión, pero no puede sonar mejor que el original.`;
       } else if (!list.length) {
-        opts.replaceChildren(h('p', { class: 'note', text: 'YouTube no informó calidades para este video: se bajará la mejor disponible.' }));
+        opts.replaceChildren(h('p', { class: 'note', text: `${site} no informó calidades para este video: se bajará la mejor disponible.` }));
         optsNote.textContent = '';
       } else {
-        opts.replaceChildren(...list.map(q => option(q.altura === altura, () => { altura = q.altura; ctx.set('altura', q.altura); paintOptions(); paintGo(); },
-          ytHeightName(q.altura, q.fps), ytHeightTag(q.altura), [ytSize(q.bytes), q.codec].filter(Boolean).join(' · '))));
-        const q = list.find(x => x.altura === altura);
+        opts.replaceChildren(...list.map(q => option(qKey(q) === altura, () => { altura = qKey(q); if (q.altura) ctx.set('altura', q.altura); paintOptions(); paintGo(); },
+          qName(q), q.altura ? ytHeightTag(q.altura) : q.formato === 'hd' ? 'Alta' : 'Estándar', [ytSize(q.bytes), q.codec].filter(Boolean).join(' · '))));
+        const q = list.find(x => qKey(x) === altura);
         const bits = [];
         if (q && q.codec) bits.push(`Imagen en ${q.codec}${q.kbps ? ` a ${fmtNum(q.kbps)} kbps` : ''}`);
         if (info.audioKbps) bits.push(`sonido en ${info.audioCodec} a ${info.audioKbps} kbps`);
         optsNote.textContent = bits.length
-          ? `${bits.join(' y ')}: es la mejor versión que YouTube tiene en esa calidad, y se guarda sin recomprimir.${q && q.codec === 'AV1' ? ' AV1 pesa menos que VP9 o H.264 con una nitidez parecida.' : ''}`
+          ? `${bits.join(' y ')}: es la mejor versión que ${site} tiene en esa calidad, y se guarda sin recomprimir.${q && q.codec === 'AV1' ? ' AV1 pesa menos que VP9 o H.264 con una nitidez parecida.' : ''}`
           : '';
       }
     }
 
     function choice() {
       if (tipo.value === 'audio') { const k = ctx.get('kbps', 192); return { tipo: 'audio', kbps: k, label: `MP3 ${k} kbps` }; }
-      const q = (info && info.calidades || []).find(x => x.altura === altura);
-      return q ? { tipo: 'video', altura: q.altura, formato: q.formato, label: ytHeightName(q.altura, q.fps) } : { tipo: 'video', label: 'mejor calidad' };
+      const q = (info && info.calidades || []).find(x => qKey(x) === altura);
+      return q ? { tipo: 'video', altura: q.altura, formato: q.formato, label: qName(q) } : { tipo: 'video', label: 'mejor calidad' };
     }
 
     function paintGo() {
@@ -7492,11 +7498,11 @@ tool({
 
     async function search(force) {
       const u = normYt(url.value);
-      if (!online || outdated || !YT_RE.test(u)) return;
+      if (!online || outdated || !cfg.re.test(u)) return;
       if (!force && u === searched) return;
       searched = u;
       try {
-        const i = await ayudante('/info', { url: u });
+        const i = await ayudante('/info', sitio === 'youtube' ? { url: u } : { url: u, sitio });
         infoId = i.id;
         info = null;
         showInfo(i);
@@ -7568,7 +7574,7 @@ tool({
 
     // La lista entera que entrega el ayudante (/trabajos).
     function showJobs(data) {
-      jobs = (data && data.trabajos) || [];
+      jobs = ((data && data.trabajos) || []).filter(j => (j.sitio || 'youtube') === sitio);
       const ids = new Set(jobs.map(j => j.id));
       for (const id of jobRows.keys()) if (!ids.has(id)) jobRows.delete(id);
       for (const j of jobs) {
@@ -7607,7 +7613,7 @@ tool({
           // Al volver a la herramienta, reaprovecha la consulta que el ayudante ya tiene para esta dirección.
           if (!outdated) {
             const i = await ayudante('/info');
-            if (i.fase !== 'ninguno' && i.url === normYt(url.value)) { infoId = i.id; searched = i.url; showInfo(i); }
+            if (i.fase !== 'ninguno' && (i.sitio || 'youtube') === sitio && i.url === normYt(url.value)) { infoId = i.id; searched = i.url; showInfo(i); }
             else if (validUrl()) search(false);
           }
         }
@@ -7626,6 +7632,7 @@ tool({
       if (sending || !info || info.fase !== 'listo') return;
       const c = choice();
       const req = { url: info.url, tipo: c.tipo };
+      if (sitio !== 'youtube') req.sitio = sitio;
       if (c.altura) req.altura = c.altura;
       if (c.formato) req.formato = c.formato;
       if (c.kbps) req.kbps = c.kbps;
@@ -7650,7 +7657,7 @@ tool({
     url.addEventListener('input', () => {
       const v = url.value.trim();
       const ok = !v || validUrl();
-      if (!outdated) urlStatus.show(ok ? '' : 'Esa dirección no parece de un video de YouTube.', 'bad');
+      if (!outdated) urlStatus.show(ok ? '' : `Esa dirección no parece de un video de ${site}.`, 'bad');
       paintForm();
       if (ok && v) searchSoon();
     });
@@ -7665,6 +7672,25 @@ tool({
     tick();
     return () => { alive = false; clearTimeout(timer); };
   },
+  });
+}
+
+videoTool({
+  id: 'youtube', sitio: 'youtube', site: 'YouTube', color: '#e62117', re: YT_RE, minVersion: 1.4,
+  needs: 'poder bajar varios videos a la vez',
+  desc: 'Pega la dirección de un video, elige la calidad o solo el audio en MP3, y bájalo.',
+  keywords: 'youtube video descargar bajar guardar yt-dlp ffmpeg mkv mp3 audio musica calidad 1080 4k shorts',
+  icon: '<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z"/>',
+  placeholder: 'https://www.youtube.com/watch?v=…',
+});
+
+videoTool({
+  id: 'facebook', sitio: 'facebook', site: 'Facebook', color: '#1877f2', re: FB_RE, minVersion: 1.5,
+  needs: 'poder bajar videos de Facebook',
+  desc: 'Pega la dirección de un video o reel público, elige la calidad o solo el audio en MP3, y bájalo.',
+  keywords: 'facebook fb reel reels video descargar bajar guardar yt-dlp ffmpeg mkv mp3 audio calidad fb.watch',
+  icon: '<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M16 7.5h-1.5A2.5 2.5 0 0 0 12 10v11M9 13h6"/>',
+  placeholder: 'https://www.facebook.com/reel/… o https://fb.watch/…',
 });
 
 /* ---------- Tablero y navegación ---------- */
